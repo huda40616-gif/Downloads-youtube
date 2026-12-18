@@ -1,0 +1,6 @@
+{
+  "name": "TermuxTube",
+  "description": "Android GUI controller integrated with Termux for YouTube downloading, AI subtitle translation, and ASS hardsub rendering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
