@@ -436,7 +436,10 @@ valid_media() {  # $1 file, $2 video|audio
   [ -s "$1" ] || return 1
   local kind
   kind="$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$1" 2>/dev/null || true)"
-  case "$kind" in *"$2"*) return 0 ;; *) return 1 ;; esac
+  case "$kind" in *"$2"*) ;; *) return 1 ;; esac
+  local dur
+  dur="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null || true)"
+  awk -v d="${dur:-0}" 'BEGIN {exit !(d > 0)}' 
 }
 
 check_space() {  # $1 folder, $2 MB yang diperkirakan, $3 untuk apa

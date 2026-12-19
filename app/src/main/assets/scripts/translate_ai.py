@@ -410,6 +410,7 @@ def save_checkpoint(path: str | None, fingerprint: str, translations: dict[int, 
             "glossary": glossary,
             "ts": int(time.time()),
         }, f, ensure_ascii=False, indent=2)
+        f.flush(); os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
@@ -520,11 +521,15 @@ class Translator:
                 reason = (data.get("promptFeedback") or {}).get("blockReason")
                 raise BatchValidationError(
                     f"Gemini tidak memberi hasil{f' ({reason})' if reason else ''}.")
+            if str(candidates[0].get("finishReason","")).upper() in ("MAX_TOKENS","LENGTH"):
+                raise MismatchError("Keluaran model terpotong batas token; batch dipecah otomatis.")
             parts = ((candidates[0].get("content") or {}).get("parts") or [])
             return "".join(str(p.get("text", "")) for p in parts)
         choices = data.get("choices") or []
         if not choices:
             raise BatchValidationError(f"{self.provider} tidak memberi hasil.")
+        if str(choices[0].get("finish_reason","")).lower() == "length":
+            raise MismatchError("Keluaran model terpotong batas token; batch dipecah otomatis.")
         return str((choices[0].get("message") or {}).get("content") or "")
 
     def call(self, system: str, user: str) -> str:
@@ -759,6 +764,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--batch-size", type=int, default=60)
     p.add_argument("--context-size", type=int, default=5)
     p.add_argument("--checkpoint", default=None)
+    p.add_argument("--qc-file", default=None)
     p.add_argument("--max-line-chars", type=int, default=None)
     p.add_argument("--width", type=int, default=None)
     p.add_argument("--height", type=int, default=None)
@@ -781,6 +787,18 @@ def main(argv: list[str] | None = None) -> int:
     if fallback is None and args.provider == "gemini" and args.model == DEFAULT_MODEL:
         fallback = DEFAULT_FALLBACK_MODEL
 
+    lock_handle = None
+    try:
+        import fcntl
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+        lock_handle = open(args.output + ".lock", "w")
+        try:
+            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("[translate_ai] GAGAL: proses lain sedang mengerjakan output yang sama.", file=sys.stderr)
+            return 1
+    except ImportError:
+        pass
     try:
         cues = read_srt(args.input)
         if not cues:
@@ -801,6 +819,16 @@ def main(argv: list[str] | None = None) -> int:
 
     write_srt(args.output, result)
     issues = check_cues(result, translator.max_line_chars, args.max_cps)
+    qc_path = args.qc_file or (os.path.join(args.job_dir, "qc.json") if args.job_dir else None)
+    if qc_path:
+        try:
+            with open(qc_path, "w", encoding="utf-8") as f:
+                json.dump({"cues": len(result), "max_line_chars": translator.max_line_chars,
+                           "issues": [{"cue": getattr(i,"index",None), "kind": i.kind,
+                                       "detail": str(getattr(i,"detail",i))} for i in issues]},
+                          f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
     fast = sum(1 for i in issues if i.kind == "cps")
     log(f"Selesai: {len(result)} cue ke {args.output} "
         f"({translator.calls} panggilan API, model akhir {translator.active_model}, "
