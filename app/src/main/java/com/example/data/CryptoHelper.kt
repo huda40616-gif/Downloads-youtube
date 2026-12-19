@@ -35,19 +35,28 @@ object CryptoHelper {
     return keyGenerator.generateKey()
   }
 
-  fun encrypt(plainText: String): String {
+  /**
+   * Enkripsi satu API key untuk disimpan di dalam aplikasi.
+   *
+   * Hasilnya null kalau Keystore gagal. Pemanggil WAJIB memberi tahu pengguna
+   * dan tidak boleh menulis apa pun, karena versi lama mengembalikan teks
+   * kosong di sini lalu aplikasi tetap bilang "tersimpan" padahal key hilang.
+   * Teks kosong yang masuk memang berarti pengguna mengosongkan key, dan itu
+   * dikembalikan sebagai teks kosong.
+   */
+  fun encrypt(plainText: String): String? {
     if (plainText.isEmpty()) return ""
     return try {
       val cipher = Cipher.getInstance(TRANSFORMATION)
       cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-      val iv = cipher.iv
+      val iv = cipher.iv ?: return null
       val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
       val combined = ByteArray(iv.size + cipherBytes.size)
       System.arraycopy(iv, 0, combined, 0, iv.size)
       System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
       Base64.encodeToString(combined, Base64.NO_WRAP)
     } catch (_: Exception) {
-      ""
+      null
     }
   }
 
@@ -63,6 +72,9 @@ object CryptoHelper {
       cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), spec)
       String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
     } catch (_: Exception) {
+      // Key tersimpan tidak bisa dibaca lagi (misalnya kunci Keystore hilang
+      // setelah restore). Kembalikan kosong supaya pengguna mengisi ulang,
+      // bukan mengarang nilai.
       ""
     }
   }

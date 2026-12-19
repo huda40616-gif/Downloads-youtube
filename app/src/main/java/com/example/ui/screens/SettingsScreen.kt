@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -59,6 +61,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.GeminiModelCheckState
+import com.example.model.DEFAULT_SUBTITLE_FONT
+import com.example.model.ModelConfig
 import com.example.model.TermuxStatus
 import com.example.model.UserSettings
 import com.example.termux.TermuxRunner
@@ -77,6 +82,8 @@ fun SettingsScreen(
   onSaveSettings: (UserSettings) -> Unit,
   onSaveAndSyncBashrc: (UserSettings) -> Unit,
   onCheckFont: (String) -> Unit,
+  modelCheckState: GeminiModelCheckState,
+  onCheckGeminiModels: (String) -> Unit,
   onRequestPermission: () -> Unit,
   onOpenAppInfo: () -> Unit,
   onOpenTermux: () -> Unit,
@@ -88,6 +95,8 @@ fun SettingsScreen(
   var groqKey by remember { mutableStateOf(settings.groqApiKey) }
   var batchSlider by remember { mutableFloatStateOf(settings.batchSize.toFloat()) }
   var fontName by remember { mutableStateOf(settings.subtitleFont) }
+  var geminiModel by remember { mutableStateOf(settings.geminiModel) }
+  var geminiFallbackModel by remember { mutableStateOf(settings.geminiFallbackModel) }
 
   LaunchedEffect(settings) {
     geminiKey = settings.geminiApiKey
@@ -95,6 +104,8 @@ fun SettingsScreen(
     groqKey = settings.groqApiKey
     batchSlider = settings.batchSize.toFloat()
     fontName = settings.subtitleFont
+    geminiModel = settings.geminiModel
+    geminiFallbackModel = settings.geminiFallbackModel
   }
 
   val draftSettings =
@@ -103,7 +114,10 @@ fun SettingsScreen(
       openaiApiKey = openaiKey.trim(),
       groqApiKey = groqKey.trim(),
       batchSize = batchSlider.roundToInt().coerceIn(10, 200),
-      subtitleFont = fontName.trim().ifEmpty { "Montserrat Medium" },
+      subtitleFont = fontName.trim().ifEmpty { DEFAULT_SUBTITLE_FONT },
+      geminiModel = geminiModel.trim().ifEmpty { ModelConfig.GEMINI_DEFAULT_MODEL },
+      geminiFallbackModel =
+        geminiFallbackModel.trim().ifEmpty { ModelConfig.GEMINI_FALLBACK_MODEL },
     )
 
   Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -126,7 +140,7 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onBackground,
           )
           Text(
-            text = "Terenkripsi lokal via Android Keystore (AES-256-GCM) & siap sinkron ke ~/.bashrc",
+            text = "Key terenkripsi di dalam aplikasi, lalu disinkronkan ke ~/.bashrc Termux sebagai teks biasa",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -234,10 +248,156 @@ fun SettingsScreen(
 
           Text(
             text =
-              "API key dikirim ke Termux secara ter-encode Base64 dan ditulis aman memakai single-quote escaping ke ~/.bashrc.",
+              "Jujurnya begini: di dalam aplikasi key terenkripsi Android Keystore. Saat dikirim ke Termux, key hanya di-encode Base64, dan Base64 itu bukan enkripsi, siapa pun bisa membacanya kembali. Di ~/.bashrc Termux key tersimpan sebagai teks biasa, jadi jangan bagikan isi berkas itu atau tangkapan layarnya. Mengosongkan key di sini lalu menekan Sinkron juga menghapusnya dari ~/.bashrc.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+        }
+      }
+
+      // Model Gemini: kolom bebas plus daftar aktif dari API
+      item {
+        StudioCard {
+          SectionHeader(
+            title = "Model Gemini",
+            icon = Icons.Rounded.AutoAwesome,
+          )
+
+          Text(
+            text = "Bawaannya ${ModelConfig.GEMINI_DEFAULT_MODEL}, cadangannya ${ModelConfig.GEMINI_FALLBACK_MODEL}. Model bisa pensiun kapan saja, jadi kolom ini bebas diisi: kamu tidak perlu menunggu aplikasi baru hanya karena satu nama model dimatikan.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          OutlinedTextField(
+            value = geminiModel,
+            onValueChange = { geminiModel = it },
+            modifier = Modifier.fillMaxWidth().testTag("gemini_model_input"),
+            label = { Text("Model utama") },
+            placeholder = { Text(ModelConfig.GEMINI_DEFAULT_MODEL) },
+            singleLine = true,
+            textStyle =
+              MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+            shape = RoundedCornerShape(12.dp),
+            colors =
+              OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+              ),
+          )
+
+          OutlinedTextField(
+            value = geminiFallbackModel,
+            onValueChange = { geminiFallbackModel = it },
+            modifier = Modifier.fillMaxWidth().testTag("gemini_fallback_model_input"),
+            label = { Text("Model cadangan (kalau model utama sibuk)") },
+            placeholder = { Text(ModelConfig.GEMINI_FALLBACK_MODEL) },
+            singleLine = true,
+            textStyle =
+              MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+            shape = RoundedCornerShape(12.dp),
+            colors =
+              OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+              ),
+          )
+
+          if (ModelConfig.isRetiredModel(geminiModel)) {
+            Text(
+              text = "Model itu generasi lama dan sudah pensiun, jadi API akan membalas 404. Saat disimpan, aplikasi menggantinya dengan ${ModelConfig.GEMINI_DEFAULT_MODEL}.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Button(
+              onClick = { onCheckGeminiModels(geminiKey) },
+              enabled = !modelCheckState.isLoading,
+              modifier = Modifier.weight(1f).height(48.dp).testTag("check_gemini_models_button"),
+              shape = RoundedCornerShape(12.dp),
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = MaterialTheme.colorScheme.primary,
+                  contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+              if (modelCheckState.isLoading) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  color = MaterialTheme.colorScheme.onPrimary,
+                  strokeWidth = 2.dp,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Bertanya ke Gemini...", maxLines = 1)
+              } else {
+                Text("Cek model aktif", maxLines = 1)
+              }
+            }
+            OutlinedButton(
+              onClick = { onSaveSettings(draftSettings) },
+              modifier = Modifier.height(48.dp).testTag("save_gemini_model_button"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Text("Simpan", maxLines = 1)
+            }
+          }
+
+          Text(
+            text = "Cek model aktif bertanya langsung ke API Gemini memakai key yang kamu isi di atas, lewat header, tanpa mencatat key-nya ke mana pun. Daftarnya jadi bukti model mana yang benar-benar hidup untuk key itu.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+
+          val checkError = modelCheckState.errorMessage
+          if (checkError != null) {
+            Text(
+              text = checkError,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.testTag("gemini_model_check_error"),
+            )
+          }
+
+          if (modelCheckState.models.isNotEmpty()) {
+            Text(
+              text = "${modelCheckState.models.size} model aktif untuk key ini. Ketuk satu untuk menjadikannya model utama, lalu tekan Simpan.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              modelCheckState.models.forEach { model ->
+                FilterChip(
+                  selected = model == geminiModel.trim(),
+                  onClick = { geminiModel = model },
+                  label = {
+                    Text(
+                      text = model,
+                      fontFamily = JetBrainsMonoFontFamily,
+                      style = MaterialTheme.typography.labelSmall,
+                    )
+                  },
+                  colors =
+                    FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                      selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                  modifier = Modifier.testTag("active_model_chip_$model"),
+                )
+              }
+            }
+          }
         }
       }
 
@@ -298,7 +458,7 @@ fun SettingsScreen(
             }
 
             Text(
-              text = "Sliding window context aktif otomatis: 3 blok sebelum & 3 blok sesudah sebagai referensi.",
+              text = "Skrip menyimpan hasil tiap batch sebagai checkpoint, jadi job yang gagal di tengah bisa dilanjutkan tanpa membayar ulang batch yang sudah selesai.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -346,7 +506,7 @@ fun SettingsScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              listOf("Montserrat Medium", "Netflix Sans", "Proxima Nova", "Plus Jakarta Sans").forEach { presetFont ->
+              listOf(DEFAULT_SUBTITLE_FONT).forEach { presetFont ->
                 FilterChip(
                   selected = fontName.equals(presetFont, ignoreCase = true),
                   onClick = { fontName = presetFont },
@@ -359,6 +519,12 @@ fun SettingsScreen(
                 )
               }
             }
+
+            Text(
+              text = "Montserrat ikut disebarkan aplikasi ke ~/fonts/Montserrat.ttf, jadi nama itu benar-benar punya berkas di tablet. Preset font berlisensi yang berkasnya tidak pernah ada sudah dibuang. Kalau kamu punya font sendiri, taruh berkasnya di ~/fonts/ lalu tulis namanya di kolom ini.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               OutlinedButton(

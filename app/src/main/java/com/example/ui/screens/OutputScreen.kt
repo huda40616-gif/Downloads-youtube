@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.JobRecord
+import com.example.model.JobStatus
 import com.example.termux.TermuxBackendScript
 import com.example.termux.TermuxScripts
 import com.example.ui.components.SectionHeader
@@ -74,7 +76,6 @@ import java.util.Locale
 fun OutputScreen(
   jobHistory: List<JobRecord>,
   onOpenDownloads: () -> Unit,
-  onPickSafFolder: () -> Unit,
   onCleanTempFolder: () -> Unit,
   onDeployScripts: () -> Unit,
   onRerunJob: (JobRecord) -> Unit,
@@ -84,15 +85,19 @@ fun OutputScreen(
 ) {
   var showCleanDialog by remember { mutableStateOf(false) }
   var expandedScript by remember { mutableStateOf<String?>(null) }
+  val context = LocalContext.current
+  // Skrip tinggal di assets sebagai berkas asli. Kalau satu berkas tidak
+  // terbaca, layar ini mengaku, bukan jatuh.
+  val backendScripts = remember { runCatching { TermuxScripts.loadAll(context) } }
 
   if (showCleanDialog) {
     AlertDialog(
       onDismissRequest = { showCleanDialog = false },
       containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-      title = { Text("Bersihkan Folder Sementara?") },
+      title = { Text("Bersihkan Job yang Sudah Selesai?") },
       text = {
         Text(
-          "Perintah ini akan menghapus semua file video/subtitle cache sementara di ~/.yt_automation_tmp di Termux. File hasil di folder Download tidak akan terhapus."
+          "Hanya folder job yang punya done.json, tanda job itu benar-benar selesai, yang dihapus dari ~/.yt_automation_tmp. Job yang belum selesai sengaja disimpan, karena video dan checkpoint terjemahannya membuat job itu bisa dilanjutkan alih-alih diulang dari nol. Hasil akhir di folder Download tidak disentuh. Kalau kamu memang yakin ingin membuang job yang belum selesai, hapus foldernya sendiri di Termux."
         )
       },
       confirmButton = {
@@ -137,7 +142,7 @@ fun OutputScreen(
             color = MaterialTheme.colorScheme.onBackground,
           )
           Text(
-            text = "Akses folder Download, kelola cache Termux, & deploy skrip ~/bin/",
+            text = "Folder Download, job di Termux, lima skrip beserta font, dan riwayat job",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -162,7 +167,7 @@ fun OutputScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            listOf(".mp4", ".mp3", ".srt", ".id.srt", ".id.ass", ".hardsub.mp4").forEach { ext ->
+            listOf(".mkv", ".mp4", ".mp3", ".srt", ".id.srt", ".id.ass").forEach { ext ->
               Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -206,13 +211,6 @@ fun OutputScreen(
               )
             }
 
-            OutlinedButton(
-              onClick = onPickSafFolder,
-              modifier = Modifier.height(48.dp).testTag("browse_saf_button"),
-              shape = RoundedCornerShape(12.dp),
-            ) {
-              Text("Files", maxLines = 1)
-            }
           }
         }
       }
@@ -228,7 +226,7 @@ fun OutputScreen(
           )
           Text(
             text =
-              "Video sumber & file kerja sementara berada di ~/.yt_automation_tmp. Bersihkan berkala agar penyimpanan tetap lega.",
+              "Tiap job punya folder sendiri di ~/.yt_automation_tmp, diberi nama dari ID videonya. Tombol ini hanya menghapus job yang sudah selesai; job yang belum selesai tetap bisa dilanjutkan.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -263,7 +261,7 @@ fun OutputScreen(
           )
           Text(
             text =
-              "Deploy langsung ketiga skrip produksi (chmod +x) ke Termux, atau tinjau dan salin kodenya di bawah.",
+              "Lima skrip versi ${TermuxScripts.SCRIPTS_VERSION} dari assets aplikasi, plus font Montserrat ke ~/fonts/. Termux memeriksa versi yang sudah ada dulu: skrip tablet yang lebih baru tidak ditimpa, dan berkas lama selalu dicadangkan dengan stempel waktu.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -290,8 +288,17 @@ fun OutputScreen(
             )
           }
 
+          val scriptsError = backendScripts.exceptionOrNull()
+          if (scriptsError != null) {
+            Text(
+              text = "Skrip di assets aplikasi tidak terbaca (${scriptsError.localizedMessage ?: scriptsError.javaClass.simpleName}). Deploy akan menolak jalan sampai aplikasinya diperbaiki.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TermuxScripts.ALL_SCRIPTS.forEach { script ->
+            backendScripts.getOrDefault(emptyList()).forEach { script ->
               ScriptInspectorItem(
                 script = script,
                 expanded = expandedScript == script.fileName,
@@ -326,7 +333,7 @@ fun OutputScreen(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "Riwayat Perintah (${jobHistory.size})",
+              text = "Riwayat Job (${jobHistory.size})",
               style = MaterialTheme.typography.titleMedium,
               color = MaterialTheme.colorScheme.onBackground,
             )
@@ -362,7 +369,7 @@ fun OutputScreen(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "Kirim perintah dari tab Beranda untuk menyimpan riwayat eksekusi di sini.",
+                text = "Jalankan satu film dari Beranda. Statusnya di sini datang dari kabar Termux, bukan dari intent yang terkirim.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -433,6 +440,14 @@ private fun ScriptInspectorItem(
             text = script.summary,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "TT_SCRIPTS_VERSION ${script.version ?: "tidak ada penanda"}",
+            fontFamily = JetBrainsMonoFontFamily,
+            style = MaterialTheme.typography.labelSmall,
+            color =
+              if (script.version == null) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
         IconButton(onClick = onCopy) {
@@ -514,8 +529,14 @@ private fun JobHistoryCard(
         )
       }
       StatusPill(
-        label = if (record.success) "Terkirim" else "Gagal",
-        active = record.success,
+        label = JobStatus.label(record.status),
+        active = record.status != JobStatus.FAILED,
+        activeColor =
+          when (record.status) {
+            JobStatus.DONE -> MaterialTheme.colorScheme.primary
+            JobStatus.RUNNING -> MaterialTheme.colorScheme.tertiary
+            else -> MaterialTheme.colorScheme.secondary
+          },
       )
     }
 
@@ -524,6 +545,19 @@ private fun JobHistoryCard(
       fontFamily = JetBrainsMonoFontFamily,
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.tertiary,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+
+    Text(
+      text =
+        buildString {
+          append("${record.providerId} • ${record.model} • ${record.subLang}")
+          if (record.modeCode == 6) append(" • ${record.outputModeId} • ${record.maxHeight}p")
+        },
+      fontFamily = JetBrainsMonoFontFamily,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )

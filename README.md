@@ -1,0 +1,130 @@
+# TermuxTube
+
+TermuxTube mengubah film Arab dari YouTube menjadi film dengan subtitle Bahasa
+Indonesia, seluruhnya di tablet Android. Aplikasinya sendiri tidak mengunduh
+atau menerjemahkan apa pun: ia mengatur lima skrip yang jalan di Termux, lalu
+menampilkan kabar yang dikirim skrip itu kembali.
+
+Hasil bawaannya softsub MKV, karena itu selesai dalam hitungan detik setelah
+unduhan dan kualitas gambarnya utuh. Hardsub yang dibakar tetap ada untuk TV
+atau tempat berbagi yang tidak bisa membaca subtitle MKV, tetapi seluruh film
+harus di-encode ulang di tablet, jadi itu urusan lama dan panas.
+
+## Cara kerjanya
+
+Urutan mode utamanya sengaja dibalik dari cara yang paling gampang ditulis:
+
+1. Transkrip Arab diambil lebih dulu. Kalau YouTube tidak punya transkripnya
+   atau membalas 429, job berhenti di sini. Kamu kehilangan beberapa detik,
+   bukan ratusan MB unduhan yang ternyata tidak bisa diberi subtitle.
+2. Transkrip otomatis dibersihkan, karena auto-caption Arab biasanya bergulir
+   dan menumpuk. Baris berulang dibuang, potongan pendek digabung, dan
+   tumpang tindih dirapikan sebelum model AI melihatnya.
+3. Terjemahan jalan per batch dengan checkpoint. Promptnya memang khusus film
+   Arab: ia membedakan Fusha dan dialek Mesir, Syam, Teluk, serta Maghribi,
+   dan meminta dialog Indonesia yang natural. Timestamp tidak pernah
+   meninggalkan tablet, jadi model tidak bisa menggesernya.
+4. Video diunduh paling akhir, pada 720p atau 1080p, lalu subtitle Indonesia
+   digabungkan ke MKV atau dibakar jadi hardsub.
+
+Tiap job punya folder sendiri di `~/.yt_automation_tmp/`, diberi nama dari ID
+videonya. Karena itu job yang gagal di tengah bisa dilanjutkan: tahap yang
+hasilnya sudah valid dilewati, dan batch terjemahan yang sudah selesai tidak
+dibayar ulang.
+
+## Setup pertama kali
+
+Kamu butuh Termux versi F-Droid (`com.termux`), bukan versi Play Store, plus
+aplikasi Termux:API kalau ingin notifikasi Termux. Setelah itu:
+
+1. Di Termux, jalankan perintah `allow-external-apps = true` yang ditampilkan
+   tab Pengaturan. Tanpa itu, Termux mengabaikan perintah dari aplikasi lain.
+2. Berikan izin "Run commands in Termux environment" ke TermuxTube di Info
+   Aplikasi.
+3. Di tab Beranda, tekan **Setup & Cek**. Langkah ini memasang python, ffmpeg,
+   termux-api, termux-am, dan yt-dlp, lalu mencoba runtime JavaScript untuk
+   yt-dlp. `termux-am` itu wajib: lewat perintah `am` itulah skrip mengirim
+   kabar progress ke aplikasi. Tidak ada SDK AI yang dipasang, karena skrip
+   terjemahannya hanya memakai Python bawaan.
+4. Tekan **Sebarkan Skrip**. Lima skrip dari aplikasi masuk ke `~/bin/` dan
+   font Montserrat masuk ke `~/fonts/`. Termux memeriksa versi yang sudah ada
+   lebih dulu, jadi skrip tablet yang lebih baru tidak akan ditimpa, dan
+   berkas lama selalu dicadangkan ke `~/bin/backup-<stempel-waktu>/`.
+5. Di tab Pengaturan, isi API key Gemini milikmu sendiri, lalu tekan
+   **Sinkron ~/.bashrc**. Tombol **Cek model aktif** di tab yang sama bertanya
+   langsung ke API Gemini memakai key itu, jadi kamu bisa melihat model mana
+   yang benar-benar hidup untuk key-mu.
+
+## Cara pakai
+
+Bagikan filmnya dari aplikasi YouTube ke TermuxTube, atau tempel tautannya di
+tab Beranda. Pilih hasilnya, lalu tekan tombol mulai.
+
+| Mode | Hasil |
+| --- | --- |
+| 6 | Film Arab + subtitle Indonesia, softsub MKV atau hardsub |
+| 4 | Subtitle Indonesia saja lewat Gemini, tanpa mengunduh video |
+| 5 | Subtitle Indonesia saja lewat OpenAI atau Groq |
+| 3 | Video plus transkrip Arab aslinya |
+| 1 | Video saja |
+| 2 | Audio MP3 dari sumber terbaik yang tersedia |
+
+Kartu proses di Beranda menunjukkan tahap yang sedang jalan, batch ke berapa
+dari berapa, dan persennya kalau skrip memang mengirim persen. Sebelum kabar
+pertama datang, kartu itu bilang menunggu; ia tidak mengarang angka. Riwayat
+di tab Output hanya menulis selesai atau gagal setelah Termux sendiri yang
+mengabarkannya.
+
+## Batas yang perlu kamu tahu
+
+- **Tanpa transkrip Arab, tidak ada subtitle.** Aplikasi ini tidak mengubah
+  suara jadi teks. Film yang di YouTube tidak punya transkrip Arab, baik yang
+  ditulis manusia maupun otomatis, akan berhenti di tahap pertama.
+- **Kualitas terjemahan mengikuti transkripnya.** Auto-caption yang salah
+  dengar akan menghasilkan terjemahan yang ikut salah, sebersih apa pun
+  pembersihannya. Nama tokoh dan sapaan juga bisa bergeser di film panjang,
+  walaupun konteks dan glosarium membantu menahannya.
+- **Kabar progress butuh proses aplikasi yang hidup.** Broadcast dari Termux
+  diterima receiver yang didaftarkan saat aplikasi jalan. Kalau Android
+  mematikan prosesnya di tengah job, kabar per batch hilang, tetapi hasil
+  akhirnya tetap datang lewat pending intent Termux dan riwayat tetap
+  diperbarui. Di mode terminal, hasil akhir itu baru dikirim Termux setelah
+  sesi terminalnya berakhir, jadi broadcast adalah jalur utamanya.
+- **YouTube bisa membalas 429.** Itu batas dari sisi YouTube, bukan bug
+  aplikasi. Skrip meminta sesedikit mungkin dan memberi jeda, tetapi kadang
+  satu-satunya obatnya menunggu. Karena job bisa dilanjutkan, menunggu tidak
+  berarti mengulang dari nol.
+- **Kuota AI itu kuotamu.** Terjemahan memakai API key yang kamu isi sendiri.
+  Error permanen seperti key salah atau model pensiun berhenti seketika,
+  bukan di-retry sampai kuota habis, dan 429 menunggu sesuai petunjuk server.
+- **API key di Termux berupa teks biasa.** Di dalam aplikasi key terenkripsi
+  Android Keystore, tetapi `~/.bashrc` menyimpan teks biasa karena skrip
+  shell memang harus membacanya. Base64 yang dipakai saat pengiriman hanya
+  encoding. Jangan bagikan isi `~/.bashrc`, dan mengosongkan key di aplikasi
+  lalu menekan Sinkron akan menghapusnya dari sana juga.
+- **Hardsub berat.** Encode ulang film panjang di tablet memakan waktu lama,
+  membuat tablet panas, dan butuh ruang kosong beberapa kali ukuran sumber.
+  Pakai softsub kecuali kamu memang butuh subtitle yang menempel di gambar.
+- **Belum semua terbukti di tablet.** CI menjalankan tes Python dan tes Kotlin
+  lalu membangun APK debug, tetapi itu bukan bukti bahwa satu film selesai
+  dari awal sampai bisa ditonton. Bukti itu hanya datang dari tabletmu.
+
+## Pengembangan
+
+Skrip backend tinggal sebagai berkas asli di `app/src/main/assets/scripts/`,
+bukan string di dalam Kotlin, jadi Python-nya bisa diuji sungguhan:
+
+```bash
+python3 -m unittest discover -s tests -v
+./gradlew testDebugUnitTest assembleDebug
+```
+
+Nama model AI hanya ada di satu tempat, `ModelConfig`, dan model Gemini tetap
+bisa ditimpa dari Pengaturan. Versi skrip ditandai `TT_SCRIPTS_VERSION` di
+dalam skripnya sendiri; naikkan nomor itu bersama `versionCode` dan
+`versionName` setiap rilis.
+
+CI menyimpan satu keystore debug yang tetap lewat cache, supaya APK berikutnya
+bisa menimpa instalasi sebelumnya tanpa menghapus pengaturan. Cache GitHub
+bisa kedaluwarsa, jadi secret `DEBUG_KEYSTORE_B64` adalah jalur permanennya;
+cara membuatnya dijelaskan di `.github/workflows/build-apk.yml`.

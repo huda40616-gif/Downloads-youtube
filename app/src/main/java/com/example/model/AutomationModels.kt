@@ -1,5 +1,15 @@
 package com.example.model
 
+/** Bahasa transkrip bawaan: aplikasi ini khusus film Arab. */
+const val DEFAULT_TRANSCRIPT_LANG = "ar,ar-orig"
+
+/**
+ * Nama font subtitle bawaan. Berkasnya ikut disebarkan aplikasi dari
+ * res/font/montserrat.ttf ke ~/fonts/Montserrat.ttf di Termux, jadi nama ini
+ * benar-benar punya berkas di tablet (bukan preset berlisensi yang tidak ada).
+ */
+const val DEFAULT_SUBTITLE_FONT = "Montserrat"
+
 enum class AutomationMode(
   val code: Int,
   val title: String,
@@ -8,91 +18,178 @@ enum class AutomationMode(
   val usesAi: Boolean,
   val usesSubtitleStyle: Boolean,
   val usesTranscriptLang: Boolean,
+  val usesVideoQuality: Boolean,
 ) {
   VIDEO_MP4(
     code = 1,
-    title = "Video MP4 (Kualitas Terbaik)",
-    shortTitle = "MP4 HD",
-    description = "Unduh video MP4 kualitas tertinggi + audio terbaik.",
+    title = "Video Saja",
+    shortTitle = "Video",
+    description = "Unduh video saja pada kualitas pilihanmu, tanpa subtitle.",
     usesAi = false,
     usesSubtitleStyle = false,
     usesTranscriptLang = false,
+    usesVideoQuality = true,
   ),
   AUDIO_MP3(
     code = 2,
     title = "Audio MP3",
     shortTitle = "MP3 Audio",
-    description = "Ekstrak audio jernih dalam format MP3 320kbps.",
+    description = "Ambil audio terbaik yang tersedia lalu ubah jadi MP3. Bitrate mengikuti sumbernya, jadi tidak ada janji angka tertentu.",
     usesAi = false,
     usesSubtitleStyle = false,
     usesTranscriptLang = false,
+    usesVideoQuality = false,
   ),
   VIDEO_SRT(
     code = 3,
-    title = "Video MP4 + Transkrip Asli (.srt)",
-    shortTitle = "MP4 + SRT",
-    description = "Unduh video MP4 lengkap dengan subtitle asli.",
+    title = "Video + Transkrip Arab Asli (.srt)",
+    shortTitle = "Video + SRT Arab",
+    description = "Unduh video lengkap dengan transkrip Arab aslinya, tanpa terjemahan AI.",
     usesAi = false,
     usesSubtitleStyle = false,
     usesTranscriptLang = true,
+    usesVideoQuality = true,
   ),
   TRANSCRIPT_GEMINI(
     code = 4,
-    title = "Transkrip + Terjemahan AI (Gemini)",
-    shortTitle = "SRT Gemini",
-    description = "Ambil transkrip lalu terjemahkan natural via Gemini.",
+    title = "Subtitle Indonesia Saja (Gemini)",
+    shortTitle = "Subtitle Indo",
+    description = "Ambil transkrip Arab lalu terjemahkan jadi subtitle Indonesia via Gemini, tanpa mengunduh video.",
     usesAi = true,
     usesSubtitleStyle = false,
     usesTranscriptLang = true,
+    usesVideoQuality = false,
   ),
   TRANSCRIPT_OPENAI_GROQ(
     code = 5,
-    title = "Transkrip + Terjemahan AI (OpenAI / Groq)",
-    shortTitle = "SRT OpenAI/Groq",
-    description = "Ambil transkrip lalu terjemahkan via OpenAI atau Groq.",
+    title = "Subtitle Indonesia Saja (OpenAI / Groq)",
+    shortTitle = "Subtitle OpenAI/Groq",
+    description = "Pilihan lanjutan: transkrip Arab diterjemahkan via OpenAI atau Groq. Bawaan aplikasi tetap Gemini.",
     usesAi = true,
     usesSubtitleStyle = false,
     usesTranscriptLang = true,
+    usesVideoQuality = false,
   ),
-  FULL_HARDSUB(
+  ARAB_FILM(
     code = 6,
-    title = "Full Otomatis: Video + Transkrip + Terjemahan + Hardsub ASS",
-    shortTitle = "Full Hardsub",
-    description = "Pipeline lengkap hingga burn subtitle ASS profesional.",
+    title = "Film Arab + Subtitle Indonesia",
+    shortTitle = "Film Arab + Sub Indo",
+    description = "Subtitle diambil dan diterjemahkan dulu, video belakangan. Hasilnya softsub MKV (cepat) atau hardsub (dibakar, lama).",
     usesAi = true,
     usesSubtitleStyle = true,
     usesTranscriptLang = true,
+    usesVideoQuality = true,
   ),
 }
 
+/**
+ * Provider AI. Nama model TIDAK disimpan di sini; satu-satunya sumber nama model
+ * adalah [ModelConfig], supaya pensiunnya satu model cukup diperbaiki di satu
+ * tempat (atau bahkan cukup dari kolom model di Pengaturan).
+ */
 enum class AiProvider(
   val id: String,
   val displayName: String,
-  val defaultModel: String,
-  val models: List<String>,
   val envKeyName: String,
+  val isDefault: Boolean,
 ) {
-  GEMINI(
-    id = "gemini",
-    displayName = "Gemini",
-    defaultModel = "gemini-2.5-flash",
-    models = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
-    envKeyName = "GEMINI_API_KEY",
-  ),
-  OPENAI(
-    id = "openai",
-    displayName = "OpenAI",
-    defaultModel = "gpt-4o-mini",
-    models = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"),
-    envKeyName = "OPENAI_API_KEY",
-  ),
-  GROQ(
-    id = "groq",
-    displayName = "Groq",
-    defaultModel = "llama-3.3-70b-versatile",
-    models = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"),
-    envKeyName = "GROQ_API_KEY",
-  ),
+  GEMINI(id = "gemini", displayName = "Gemini", envKeyName = "GEMINI_API_KEY", isDefault = true),
+  OPENAI(id = "openai", displayName = "OpenAI", envKeyName = "OPENAI_API_KEY", isDefault = false),
+  GROQ(id = "groq", displayName = "Groq", envKeyName = "GROQ_API_KEY", isDefault = false),
+}
+
+/**
+ * Satu-satunya sumber nama model di aplikasi.
+ *
+ * Pengguna tetap bisa menimpa model Gemini dari kolom bebas di Pengaturan
+ * (lihat [UserSettings.geminiModel]), karena model bisa pensiun kapan saja dan
+ * itu tidak boleh menunggu rilis aplikasi baru.
+ */
+object ModelConfig {
+  const val GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+  const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash"
+
+  private data class ProviderModels(
+    val defaultModel: String,
+    val fallbackModel: String,
+    val choices: List<String>,
+  )
+
+  private val byProvider =
+    mapOf(
+      AiProvider.GEMINI to
+        ProviderModels(
+          defaultModel = GEMINI_DEFAULT_MODEL,
+          fallbackModel = GEMINI_FALLBACK_MODEL,
+          choices = listOf(GEMINI_DEFAULT_MODEL, GEMINI_FALLBACK_MODEL),
+        ),
+      AiProvider.OPENAI to
+        ProviderModels(
+          defaultModel = "gpt-4o-mini",
+          fallbackModel = "gpt-4.1-mini",
+          choices = listOf("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"),
+        ),
+      AiProvider.GROQ to
+        ProviderModels(
+          defaultModel = "llama-3.3-70b-versatile",
+          fallbackModel = "llama-3.1-8b-instant",
+          choices = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+        ),
+    )
+
+  fun defaultModel(provider: AiProvider): String = byProvider.getValue(provider).defaultModel
+
+  fun fallbackModel(provider: AiProvider): String = byProvider.getValue(provider).fallbackModel
+
+  fun choices(provider: AiProvider): List<String> = byProvider.getValue(provider).choices
+
+  /**
+   * Model Gemini generasi sebelum 3 sudah pensiun dan API membalas 404 untuk
+   * semuanya. Deteksinya memakai pola nomor versi, bukan daftar nama, supaya
+   * varian apa pun dari generasi lama ikut tertangkap.
+   */
+  private val GEMINI_VERSION_REGEX = Regex("""^gemini-(\d+)(?:\.\d+)?(?:-.*)?$""")
+
+  fun isRetiredModel(model: String): Boolean {
+    val cleaned = model.trim().lowercase().removePrefix("models/")
+    if (cleaned.isEmpty()) return false
+    val major = GEMINI_VERSION_REGEX.matchEntire(cleaned)?.groupValues?.get(1)?.toIntOrNull()
+    if (major != null) return major < 3
+    // Nama Gemini lama tanpa nomor versi yang jelas, misalnya "gemini-pro".
+    return cleaned.startsWith("gemini-") && cleaned.none { it.isDigit() }
+  }
+
+  /**
+   * Kembalikan model yang aman dipakai: kosong atau sudah pensiun diganti
+   * bawaan provider. Dipakai saat membaca riwayat, saat menjalankan ulang job
+   * lama, dan saat membaca pengaturan tersimpan.
+   */
+  fun migrate(provider: AiProvider, model: String?): String {
+    val cleaned = model?.trim().orEmpty().removePrefix("models/")
+    return if (cleaned.isEmpty() || isRetiredModel(cleaned)) defaultModel(provider) else cleaned
+  }
+
+  /** Pilihan model yang ditampilkan, termasuk model kustom pengguna bila ada. */
+  fun choicesWithCustom(provider: AiProvider, customModel: String): List<String> {
+    val base = choices(provider)
+    val custom = customModel.trim()
+    return if (custom.isEmpty() || base.contains(custom) || isRetiredModel(custom)) {
+      base
+    } else {
+      listOf(custom) + base
+    }
+  }
+
+  /**
+   * Model cadangan yang benar-benar dikirim ke skrip. Kalau cadangan sama
+   * dengan model utama, cadangannya tidak berguna, jadi pakai sisi lain dari
+   * pasangan bawaan/cadangan.
+   */
+  fun effectiveFallback(provider: AiProvider, model: String, configuredFallback: String): String {
+    val fallback = migrate(provider, configuredFallback.ifBlank { fallbackModel(provider) })
+    if (fallback != model) return fallback
+    return if (model == defaultModel(provider)) fallbackModel(provider) else defaultModel(provider)
+  }
 }
 
 enum class SubtitleStyle(
@@ -121,23 +218,43 @@ enum class SubtitleStyle(
   ),
 }
 
+/** Bentuk hasil mode 6. Softsub adalah bawaan karena jauh lebih cepat. */
+enum class OutputMode(
+  val id: String,
+  val displayName: String,
+  val description: String,
+) {
+  SOFTSUB(
+    id = "softsub",
+    displayName = "Softsub MKV",
+    description = "Cepat, selesai dalam hitungan detik setelah unduhan. Kualitas gambar utuh dan subtitle bisa dimatikan di pemutar yang mendukung MKV.",
+  ),
+  HARDSUB(
+    id = "hardsub",
+    displayName = "Hardsub (dibakar)",
+    description = "Lama, karena seluruh film di-encode ulang di tablet. Pilih ini hanya kalau TV atau tempat berbagimu tidak bisa membaca subtitle MKV.",
+  ),
+}
+
+/** Kualitas video yang boleh diminta ke skrip (--max-height). */
+val VideoQualityOptions = listOf(720, 1080)
+
 data class TranscriptLangOption(
   val code: String,
   val label: String,
 )
 
-val DefaultTranscriptLanguages = listOf(
-  TranscriptLangOption("ar,ar-orig,ar-EG,ar-SA,en", "AR • Arab (Prioritas)"),
-  TranscriptLangOption("ar", "AR • Arab Baku"),
-  TranscriptLangOption("en", "EN • Inggris"),
-  TranscriptLangOption("ja", "JA • Jepang"),
-  TranscriptLangOption("ko", "KO • Korea"),
-  TranscriptLangOption("id", "ID • Indonesia"),
-  TranscriptLangOption("zh-Hans", "ZH • Mandarin"),
-  TranscriptLangOption("es", "ES • Spanyol"),
-  TranscriptLangOption("fr", "FR • Prancis"),
-  TranscriptLangOption("de", "DE • Jerman"),
-)
+/**
+ * Hanya Arab. Prompt terjemahannya memang khusus dialek Arab, jadi menawarkan
+ * bahasa lain hanya menghasilkan terjemahan yang melenceng. Kolom manual bebas
+ * tetap ada untuk kebutuhan lain.
+ */
+val DefaultTranscriptLanguages =
+  listOf(
+    TranscriptLangOption(DEFAULT_TRANSCRIPT_LANG, "Arab (ar, lalu ar-orig)"),
+    TranscriptLangOption("ar", "Arab saja (ar)"),
+    TranscriptLangOption("ar-orig", "Arab asli saja (ar-orig)"),
+  )
 
 data class TermuxStatus(
   val isTermuxInstalled: Boolean = false,
@@ -145,6 +262,25 @@ data class TermuxStatus(
   val hasRunCommandPermission: Boolean = false,
   val termuxVersion: String? = null,
 )
+
+/** Status job. Selesai/gagal hanya boleh datang dari kabar nyata Termux. */
+object JobStatus {
+  const val SENT = "sent"
+  const val RUNNING = "running"
+  const val DONE = "done"
+  const val FAILED = "failed"
+
+  fun isTerminal(status: String): Boolean = status == DONE || status == FAILED
+
+  fun label(status: String): String =
+    when (status) {
+      SENT -> "Terkirim"
+      RUNNING -> "Berjalan"
+      DONE -> "Selesai"
+      FAILED -> "Gagal"
+      else -> "Terkirim"
+    }
+}
 
 data class JobRecord(
   val id: String,
@@ -157,17 +293,35 @@ data class JobRecord(
   val subLang: String,
   val subtitleStyleId: String,
   val commandPreview: String,
-  val success: Boolean,
+  val status: String,
   val message: String,
+  val outputModeId: String = OutputMode.SOFTSUB.id,
+  val maxHeight: Int = 720,
 )
 
 data class UserSettings(
   val geminiApiKey: String = "",
   val openaiApiKey: String = "",
   val groqApiKey: String = "",
-  val batchSize: Int = 80,
-  val subtitleFont: String = "Montserrat Medium",
+  val batchSize: Int = 60,
+  val subtitleFont: String = DEFAULT_SUBTITLE_FONT,
   val runInBackground: Boolean = false,
+  val geminiModel: String = ModelConfig.GEMINI_DEFAULT_MODEL,
+  val geminiFallbackModel: String = ModelConfig.GEMINI_FALLBACK_MODEL,
+)
+
+/** Satu permintaan job yang utuh, supaya tanda tangan fungsi tidak membengkak. */
+data class AutomationRequest(
+  val jobId: String,
+  val url: String,
+  val mode: AutomationMode,
+  val provider: AiProvider,
+  val model: String,
+  val fallbackModel: String,
+  val subLang: String,
+  val subtitleStyle: SubtitleStyle,
+  val outputMode: OutputMode,
+  val maxHeight: Int,
 )
 
 sealed class TermuxLaunchResult {

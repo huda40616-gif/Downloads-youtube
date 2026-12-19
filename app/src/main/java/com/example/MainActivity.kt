@@ -156,6 +156,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
   val homeState by viewModel.homeState.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val jobHistory by viewModel.jobHistory.collectAsStateWithLifecycle()
+  val modelCheckState by viewModel.modelCheckState.collectAsStateWithLifecycle()
 
   val permissionLauncher =
     rememberLauncherForActivityResult(
@@ -166,15 +167,6 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
         viewModel.notifyMessage("Izin Termux RUN_COMMAND aktif.")
       } else {
         viewModel.notifyMessage("Izin RUN_COMMAND ditolak. Buka Info Aplikasi untuk mengaktifkan.")
-      }
-    }
-
-  val safFolderLauncher =
-    rememberLauncherForActivityResult(
-      contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { uri ->
-      if (uri != null) {
-        viewModel.notifyMessage("Folder dipilih: ${uri.lastPathSegment ?: "Download"}")
       }
     }
 
@@ -200,7 +192,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
       title = { Text("Termux Belum Terpasang") },
       text = {
         Text(
-          "TermuxTube membutuhkan aplikasi Termux versi F-Droid (com.termux) agar bisa mengunduh video, menerjemahkan subtitle AI, dan membakar hardsub ASS."
+          "TermuxTube membutuhkan aplikasi Termux versi F-Droid (com.termux). Di sanalah transkrip Arab diambil, diterjemahkan jadi subtitle Indonesia, lalu digabungkan ke filmnya."
         )
       },
       confirmButton = {
@@ -345,6 +337,9 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 onSelectModel = viewModel::selectModel,
                 onSelectSubLang = viewModel::selectSubLang,
                 onSelectSubtitleStyle = viewModel::selectSubtitleStyle,
+                onSelectOutputMode = viewModel::selectOutputMode,
+                onSelectMaxHeight = viewModel::selectMaxHeight,
+                onDismissActiveJob = viewModel::dismissActiveJob,
                 onToggleSafeGuides = viewModel::toggleSafeAreaGuides,
                 onToggleBackground = viewModel::toggleRunInBackground,
                 onStartProcess = viewModel::startAutomation,
@@ -367,6 +362,8 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 onSaveSettings = viewModel::saveSettings,
                 onSaveAndSyncBashrc = viewModel::saveAndSyncToBashrc,
                 onCheckFont = viewModel::checkSubtitleFont,
+                modelCheckState = modelCheckState,
+                onCheckGeminiModels = viewModel::checkGeminiModels,
                 onRequestPermission = {
                   permissionLauncher.launch(TermuxRunner.PERMISSION_RUN_COMMAND)
                 },
@@ -393,13 +390,6 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                     context.startActivity(intent)
                   } catch (_: Exception) {
                     viewModel.notifyMessage("Tidak ada aplikasi manajer file untuk membuka Download.")
-                  }
-                },
-                onPickSafFolder = {
-                  try {
-                    safFolderLauncher.launch(null)
-                  } catch (_: Exception) {
-                    viewModel.notifyMessage("Tidak dapat membuka pemilih folder sistem.")
                   }
                 },
                 onCleanTempFolder = viewModel::cleanTempFolder,

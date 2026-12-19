@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -85,11 +86,17 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AiProvider
 import com.example.model.AutomationMode
+import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.DefaultTranscriptLanguages
+import com.example.model.ModelConfig
+import com.example.model.OutputMode
+import com.example.model.VideoQualityOptions
 import com.example.model.TermuxLaunchResult
 import com.example.model.UserSettings
 import com.example.termux.TermuxRunner
 import com.example.ui.HomeUiState
+import com.example.ui.toRequest
+import com.example.ui.components.JobProgressCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioCard
@@ -110,6 +117,9 @@ fun HomeScreen(
   onSelectModel: (String) -> Unit,
   onSelectSubLang: (String) -> Unit,
   onSelectSubtitleStyle: (com.example.model.SubtitleStyle) -> Unit,
+  onSelectOutputMode: (OutputMode) -> Unit,
+  onSelectMaxHeight: (Int) -> Unit,
+  onDismissActiveJob: () -> Unit,
   onToggleSafeGuides: () -> Unit,
   onToggleBackground: (Boolean) -> Unit,
   onStartProcess: () -> Unit,
@@ -123,6 +133,7 @@ fun HomeScreen(
 ) {
   val clipboard = LocalClipboardManager.current
   val focusManager = LocalFocusManager.current
+  val context = LocalContext.current
 
   val isSelectedProviderKeySet =
     when (state.selectedProvider) {
@@ -191,7 +202,7 @@ fun HomeScreen(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              text = "Kontrol YouTube, AI Translator & Hardsub ASS",
+              text = "Film Arab dari YouTube jadi subtitle Bahasa Indonesia",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -213,6 +224,14 @@ fun HomeScreen(
               inactiveColor = MaterialTheme.colorScheme.secondary,
             )
           }
+        }
+      }
+
+      // Kabar nyata dari Termux, ditaruh paling atas supaya tidak perlu dicari
+      item {
+        val activeJob = state.activeJob
+        if (activeJob != null) {
+          JobProgressCard(job = activeJob, onDismiss = onDismissActiveJob)
         }
       }
 
@@ -245,7 +264,7 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "python • ffmpeg • yt-dlp • google-genai • openai • ~/bin/",
+                text = "python • ffmpeg • yt-dlp • termux-api • termux-am • lima skrip • font",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -446,7 +465,7 @@ fun HomeScreen(
       item {
         StudioCard {
           SectionHeader(
-            title = "Mode Otomatisasi (6 Pilihan)",
+            title = "Mau Hasil yang Mana?",
             icon = Icons.Rounded.VideoLibrary,
           )
 
@@ -471,11 +490,11 @@ fun HomeScreen(
         ) {
           StudioCard {
             SectionHeader(
-              title = "Bahasa Transkrip Asli",
+              title = "Transkrip Arab yang Diambil",
               icon = Icons.Rounded.Translate,
               trailing = {
                 Text(
-                  text = "SUB_LANGS=${state.subLang.ifBlank { "ar,ar-orig,ar-EG,ar-SA,en" }}",
+                  text = "SUB_LANGS=${state.subLang.ifBlank { DEFAULT_TRANSCRIPT_LANG }}",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.primary,
                 )
@@ -514,12 +533,18 @@ fun HomeScreen(
               }
             }
 
+            Text(
+              text = "Prompt terjemahannya khusus dialek Arab, jadi bawaannya hanya ar lalu ar-orig. Kode manual tetap boleh diisi, tetapi bahasa selain Arab hasilnya bisa melenceng.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             OutlinedTextField(
               value = state.subLang,
               onValueChange = onSelectSubLang,
               modifier = Modifier.fillMaxWidth().testTag("custom_lang_input"),
-              label = { Text("Kode bahasa kustom (ISO)") },
-              placeholder = { Text("Contoh: en, ja, ko, th, ar") },
+              label = { Text("Kode bahasa manual (kalau memang perlu)") },
+              placeholder = { Text("Contoh: ar-EG, ar-SA") },
               singleLine = true,
               textStyle =
                 MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -599,7 +624,7 @@ fun HomeScreen(
                         else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                      text = provider.id,
+                      text = if (provider.isDefault) "bawaan" else "lanjutan",
                       style = MaterialTheme.typography.labelSmall,
                       color =
                         if (isSelected) MaterialTheme.colorScheme.primary
@@ -614,7 +639,11 @@ fun HomeScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              state.selectedProvider.models.forEach { model ->
+              ModelConfig.choicesWithCustom(
+                provider = state.selectedProvider,
+                customModel =
+                  if (state.selectedProvider == AiProvider.GEMINI) settings.geminiModel else "",
+              ).forEach { model ->
                 val selected = model == state.selectedModel
                 FilterChip(
                   selected = selected,
@@ -642,6 +671,17 @@ fun HomeScreen(
                 )
               }
             }
+
+            Text(
+              text =
+                if (state.selectedProvider == AiProvider.GEMINI) {
+                  "Gemini adalah bawaan aplikasi. Model cadangan ${settings.geminiFallbackModel} dipakai skrip kalau model utama sibuk. Kalau model ini pensiun nanti, ganti saja di Pengaturan atau pakai Cek model aktif."
+                } else {
+                  "Pilihan lanjutan. Jalur yang paling terawat tetap Gemini, dan model cadangan untuk provider ini dipilih otomatis."
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             if (!isSelectedProviderKeySet) {
               Surface(
@@ -675,7 +715,105 @@ fun HomeScreen(
         }
       }
 
-      // Live ASS Hardsub Visual Preview (Mode 6)
+      // Bentuk hasil dan kualitas video
+      item {
+        AnimatedVisibility(
+          visible = state.selectedMode.usesVideoQuality,
+          enter = expandVertically(spring()) + fadeIn(),
+          exit = shrinkVertically(spring()) + fadeOut(),
+        ) {
+          StudioCard {
+            SectionHeader(
+              title =
+                if (state.selectedMode == AutomationMode.ARAB_FILM) "Hasil Film dan Kualitas"
+                else "Kualitas Video",
+              icon = Icons.Rounded.Movie,
+            )
+
+            if (state.selectedMode == AutomationMode.ARAB_FILM) {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutputMode.entries.forEach { output ->
+                  val isSelected = output == state.selectedOutputMode
+                  Surface(
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectOutputMode(output) }
+                        .testTag("output_mode_${output.id}"),
+                    shape = RoundedCornerShape(12.dp),
+                    color =
+                      if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                      else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border =
+                      BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color =
+                          if (isSelected) MaterialTheme.colorScheme.primary
+                          else MaterialTheme.colorScheme.outlineVariant,
+                      ),
+                  ) {
+                    Column(
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                      verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                      Text(
+                        text =
+                          if (output == OutputMode.SOFTSUB) "${output.displayName} (bawaan)"
+                          else output.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                      )
+                      Text(
+                        text = output.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = "Kualitas video paling tinggi yang diunduh",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VideoQualityOptions.forEach { height ->
+                  val isSelected = height == state.selectedMaxHeight
+                  FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelectMaxHeight(height) },
+                    label = { Text("${height}p", style = MaterialTheme.typography.labelMedium) },
+                    colors =
+                      FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                      ),
+                    border =
+                      FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = isSelected,
+                        selectedBorderColor = MaterialTheme.colorScheme.primary,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                      ),
+                    modifier = Modifier.testTag("quality_chip_$height"),
+                  )
+                }
+              }
+              Text(
+                text = "720p jauh lebih ringan untuk kuota dan penyimpanan tablet. Film Arab lama sering memang tidak punya sumber di atas itu, jadi 1080p hanya berguna kalau sumbernya ada.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+      }
+
+      // Pratinjau gaya subtitle ASS (mode 6)
       item {
         AnimatedVisibility(
           visible = state.selectedMode.usesSubtitleStyle,
@@ -696,13 +834,11 @@ fun HomeScreen(
       item {
         val previewCmd =
           TermuxRunner.buildAutomationCommandPreview(
-            url = state.url.ifBlank { "https://youtu.be/VIDEO_ID" },
-            mode = state.selectedMode,
-            provider = state.selectedProvider,
-            model = state.selectedModel,
-            subLang = state.subLang.ifBlank { "ar,ar-orig,ar-EG,ar-SA,en" },
-            subtitleStyle = state.selectedSubtitleStyle,
+            request =
+              state.toRequest(jobId = "<id-job>", settings = settings)
+                .copy(url = state.url.ifBlank { "https://youtu.be/VIDEO_ID" }),
             settings = settings,
+            appPackage = context.packageName,
           )
 
         StudioCard {
@@ -720,9 +856,9 @@ fun HomeScreen(
               Text(
                 text =
                   if (settings.runInBackground) {
-                    "RUN_COMMAND_BACKGROUND = true (pantau notifikasi)"
+                    "Terminal tidak dibuka. Kabar progress tetap masuk selama proses aplikasi ini hidup."
                   } else {
-                    "Buka jendela terminal Termux saat berjalan"
+                    "Buka jendela terminal Termux, jadi kamu bisa melihat lognya sendiri"
                   },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -897,7 +1033,7 @@ private fun ModeOptionRow(
       AutomationMode.VIDEO_SRT -> Icons.Rounded.Subtitles
       AutomationMode.TRANSCRIPT_GEMINI -> Icons.Rounded.AutoAwesome
       AutomationMode.TRANSCRIPT_OPENAI_GROQ -> Icons.Rounded.Translate
-      AutomationMode.FULL_HARDSUB -> Icons.Rounded.Download
+      AutomationMode.ARAB_FILM -> Icons.Rounded.Download
     }
 
   Surface(
@@ -948,13 +1084,13 @@ private fun ModeOptionRow(
         )
       }
 
-      if (mode == AutomationMode.FULL_HARDSUB) {
+      if (mode == AutomationMode.ARAB_FILM) {
         Surface(
           shape = RoundedCornerShape(6.dp),
           color = MaterialTheme.colorScheme.secondaryContainer,
         ) {
           Text(
-            text = "PRO",
+            text = "UTAMA",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.secondary,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

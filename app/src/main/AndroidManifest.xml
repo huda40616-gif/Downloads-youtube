@@ -48,6 +48,17 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!--
+          Hasil akhir RUN_COMMAND, dikembalikan Termux lewat pending intent.
+          exported=false cukup, karena pending intent dikirim atas nama
+          aplikasi ini sendiri. Broadcast progress tidak didaftarkan di sini:
+          aksinya memakai nama paket aplikasi dan penerimaannya butuh proses
+          yang hidup, jadi ia didaftarkan dinamis di MainViewModel.
+        -->
+        <receiver
+            android:name=".termux.TermuxResultReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

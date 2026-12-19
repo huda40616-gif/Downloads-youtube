@@ -10,11 +10,11 @@
     <string name="action_setup_termux">Setup &amp; Cek Dependensi Termux</string>
     <string name="action_sync_bashrc">Sinkronkan ke ~/.bashrc Termux</string>
     <string name="action_open_downloads">Buka Folder Download</string>
-    <string name="action_clean_tmp">Bersihkan ~/.yt_automation_tmp</string>
-    <string name="action_deploy_scripts">Sebarkan Skrip ke ~/bin/</string>
+    <string name="action_clean_tmp">Bersihkan Job yang Sudah Selesai</string>
+    <string name="action_deploy_scripts">Sebarkan Skrip dan Font</string>
     <string name="action_grant_permission">Izinkan Termux</string>
     <string name="action_install_fdroid">Unduh Termux di F-Droid</string>
-    <string name="subtitle_preview_sample">Kadang malam yang tenang di Tokyo\nmengajarkan kita arti perjalanan.</string>
+    <string name="subtitle_preview_sample">Malam di Kairo selalu menyimpan\ncerita yang belum selesai.</string>
     <string name="error_empty_url">Masukkan URL YouTube terlebih dahulu.</string>
     <string name="error_invalid_url">URL tidak valid. Pastikan URL berasal dari YouTube (youtube.com atau youtu.be).</string>
     <string name="error_termux_missing">Aplikasi Termux (com.termux) belum terpasang. Instal versi F-Droid agar integrasi RUN_COMMAND berfungsi.</string>

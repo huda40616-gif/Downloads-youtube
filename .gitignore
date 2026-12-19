@@ -17,3 +17,7 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Skrip Python di assets dan tesnya
+__pycache__/
+*.pyc
