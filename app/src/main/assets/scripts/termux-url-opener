@@ -22,7 +22,7 @@ set -uo pipefail
 # untuk televisi atau berbagi, dengan batas tinggi dan preset cepat.
 # ==============================================================================
 
-TT_SCRIPTS_VERSION="2.1.0"
+TT_SCRIPTS_VERSION="2.2.0"
 
 URL=""
 MODE=""
@@ -915,7 +915,8 @@ finish() {
   local args=(--app-package "$APP_PACKAGE" --job-id "${JOB_ID:-$VIDEO_ID}"
               --state done --stage done --label "Selesai" --message "$summary"
               --percent 100 --status-file "$STATUS_FILE"
-              --done-file "$JOB_DIR/done.json" --video-id "$VIDEO_ID" --mode "$MODE")
+              --done-file "$JOB_DIR/done.json" --video-id "$VIDEO_ID" --mode "$MODE"
+              --result-title "$SAFE_TITLE")
   local output
   for output in "${OUTPUTS[@]}"; do args+=(--output "$output"); done
   python3 "$SCRIPT_DIR/tt_status.py" "${args[@]}" >/dev/null 2>&1 || true

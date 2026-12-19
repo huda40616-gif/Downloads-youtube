@@ -63,7 +63,9 @@ import com.example.model.JobRecord
 import com.example.model.JobStatus
 import com.example.termux.TermuxBackendScript
 import com.example.termux.TermuxScripts
+import com.example.termux.TerClipperLink
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.TerClipperButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -596,6 +598,21 @@ private fun JobHistoryCard(
           )
         }
       }
+    }
+ 
+    val clipResult =
+      TerClipperLink.fromStored(record.resultVideoPath, record.resultSubtitlePath, record.resultTitle)
+    if (record.status == JobStatus.DONE && clipResult != null) {
+      TerClipperButton(result = clipResult)
+    } else if (record.status == JobStatus.DONE && record.modeCode == 6) {
+      Text(
+        text =
+          "Hasil ini dari sebelum v2.2.0, jadi aplikasi tidak tahu path berkas persisnya dan " +
+            "tidak akan menebaknya. Buka TerClipper lalu tekan Cari Hasil TermuxTube; hasil " +
+            "barumu nanti akan punya tombolnya di sini.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
     }
   }
 }

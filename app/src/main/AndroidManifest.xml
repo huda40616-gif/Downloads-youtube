@@ -16,6 +16,12 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <!-- TerClipper: tanpa ini Android 11+ menyembunyikan paketnya dan
+             tombol "Buka di TerClipper" akan selalu bilang belum terpasang. -->
+        <package android:name="com.ulil.terclipper" />
+        <intent>
+            <action android:name="com.ulil.terclipper.OPEN_RESULT" />
+        </intent>
     </queries>
 
     <application

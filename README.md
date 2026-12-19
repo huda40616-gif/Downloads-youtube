@@ -104,6 +104,27 @@ yang datang ke aplikasi adalah sebab kegagalan metadatanya, bukan job yang
 ikut gagal. Mode yang tidak menghasilkan subtitle Indonesia melewati langkah
 ini dengan catatan di log.
 
+## Buka di TerClipper (v2.2.0)
+
+Sesudah satu job selesai dan skripnya mengabarkan path video serta subtitle
+Indonesia persisnya, kartu selesai dan riwayat job itu menampilkan tombol
+**Buka di TerClipper**. Tombol itu mengirim intent
+`com.ulil.terclipper.OPEN_RESULT` dengan folder, video, subtitle, dan judul,
+jadi TerClipper langsung terbuka di pengaturan klip dengan sumbernya terisi.
+Video dan subtitle-nya tidak perlu dicari lagi, walaupun hasil TermuxTube
+rata di folder Download bersama film lain.
+
+Dua batasnya terus terang. Kalau TerClipper belum terpasang, tombolnya mati
+dan keterangannya menyebut langkah memasangnya. Hasil dari sebelum v2.2.0
+juga tidak mendapat tombol, karena aplikasi tidak pernah menyimpan path
+berkas persisnya dan tidak akan menebaknya dari judul; untuk hasil lama,
+buka TerClipper lalu tekan **Cari Hasil TermuxTube**.
+
+APK v2.2.0 tidak ikut sebagai berkas biner di branch ini, karena jalur
+unggahan yang tersedia hanya menerima berkas teks dan APK-nya melewati batas
+ukuran langsung. Pemilik repo bisa mengunggah APK-nya ke `releases/` lewat
+**Add file → Upload files**, atau melampirkannya ke GitHub Release.
+
 ## Batas yang perlu kamu tahu
 
 - **Tanpa transkrip Arab, tidak ada subtitle.** Aplikasi ini tidak mengubah

@@ -17,6 +17,7 @@ import com.example.model.SubtitleStyle
 import com.example.model.TermuxLaunchResult
 import com.example.model.UserSettings
 import com.example.termux.JobProgressParser
+import com.example.termux.TerClipperLink
 import com.example.termux.TermuxResultReceiver
 import com.example.termux.TermuxRunner
 import com.example.termux.TermuxScripts
@@ -210,6 +211,41 @@ class TermuxTubeUnitTest {
       )!!
     assertEquals(JobStatus.FAILED, failed.state)
     assertTrue(failed.isTerminal)
+  }
+
+  @Test
+  fun `kabar selesai membawa path hasil untuk TerClipper`() {
+    val done =
+      JobProgressParser.parseBase64Payload(
+        payload(
+          """{"job_id":"j","state":"done","stage":"done","label":"Selesai",
+           "outputs":["/dl/Film [abc].mkv","/dl/Film [abc].ar.srt",
+                      "/dl/Film [abc].id.srt","/dl/Film [abc].id.ass",
+                      "/dl/Film [abc].metadata.json"],
+           "result_title":"Film"}""".trimIndent()
+        )
+      )!!
+    val result = TerClipperLink.fromOutputs(done.outputs, done.resultTitle)!!
+    assertEquals("/dl/Film [abc].mkv", result.videoPath)
+    // SRT Indonesia menang atas ASS dan transkrip Arabnya.
+    assertEquals("/dl/Film [abc].id.srt", result.subtitlePath)
+    assertEquals("/dl", result.folderPath)
+    val intent = TerClipperLink.buildIntent(result)
+    assertEquals("com.ulil.terclipper.OPEN_RESULT", intent.action)
+    assertEquals("com.ulil.terclipper", intent.`package`)
+    assertEquals("/dl/Film [abc].mkv", intent.getStringExtra("video"))
+    assertEquals("/dl/Film [abc].id.srt", intent.getStringExtra("subtitle"))
+    assertEquals("/dl", intent.getStringExtra("folder"))
+    assertEquals("Film", intent.getStringExtra("title"))
+  }
+
+  @Test
+  fun `hasil tanpa pasangan video subtitle tidak dapat tombol TerClipper`() {
+    assertNull(TerClipperLink.fromOutputs(listOf("/dl/film.mkv"), "Film"))
+    assertNull(TerClipperLink.fromOutputs(listOf("/dl/film.id.srt"), "Film"))
+    assertNull(TerClipperLink.fromOutputs(listOf("film.mkv", "film.id.srt"), "Film"))
+    assertNull(TerClipperLink.fromStored(null, "/dl/f.id.srt", null))
+    assertNull(TerClipperLink.fromStored("/dl/f.mkv", null, null))
   }
 
   @Test

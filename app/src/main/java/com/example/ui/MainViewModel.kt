@@ -28,6 +28,8 @@ import com.example.termux.JobEvents
 import com.example.termux.JobProgressEvent
 import com.example.termux.JobProgressParser
 import com.example.termux.TermuxCommandResult
+import com.example.termux.TerClipperLink
+import com.example.termux.TerClipperResult
 import com.example.termux.TermuxRunner
 import com.example.termux.VideoMetadata
 import com.example.termux.VideoMetadataParser
@@ -71,6 +73,8 @@ data class ActiveJobState(
    * menandai job utama gagal atau menyentuh riwayatnya.
    */
   val isMetadataJob: Boolean = false,
+  /** Hasil yang siap diserahkan ke TerClipper, dari kabar selesai skrip. */
+  val clipResult: TerClipperResult? = null,
 ) {
   val isTerminal: Boolean
     get() = terminalStatus != null
@@ -540,6 +544,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // aturan ini membuat keduanya tetap benar apa pun yang dikirim skrip.
     if (event.isTerminal && event.stage == METADATA_STAGE) return
 
+    if (event.state == JobStatus.DONE) {
+      TerClipperLink.fromOutputs(event.outputs, event.resultTitle)?.let { result ->
+        viewModelScope.launch {
+          repository.saveJobResult(event.jobId, result.videoPath, result.subtitlePath, result.title)
+        }
+      }
+    }
+
     when (event.state) {
       JobStatus.DONE ->
         viewModelScope.launch {
@@ -574,7 +586,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         this
       }
     }
-    val updated = copy(lastEvent = event, lastEventAtMillis = now)
+    val updated =
+      copy(
+        lastEvent = event,
+        lastEventAtMillis = now,
+        clipResult =
+          if (event.state == JobStatus.DONE) {
+            TerClipperLink.fromOutputs(event.outputs, event.resultTitle) ?: clipResult
+          } else {
+            clipResult
+          },
+      )
     if (!event.isTerminal) return updated
     // Kegagalan tidak boleh ditimpa kabar selesai yang datang belakangan.
     if (terminalStatus == JobStatus.FAILED) return updated

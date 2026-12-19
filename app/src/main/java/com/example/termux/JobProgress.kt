@@ -24,6 +24,9 @@ data class JobProgressEvent(
   val percent: Int?,
   val message: String,
   val scriptTimestampMillis: Long?,
+  /** Path hasil persis dari skrip; hanya terisi pada kabar selesai. */
+  val outputs: List<String> = emptyList(),
+  val resultTitle: String = "",
 ) {
   val isTerminal: Boolean
     get() = state == JobStatus.DONE || state == JobStatus.FAILED
@@ -94,6 +97,13 @@ object JobProgressParser {
       percent = obj.optIntOrNull("percent"),
       message = obj.optString("message").trim(),
       scriptTimestampMillis = parseTimestamp(obj),
+      outputs =
+        obj.optJSONArray("outputs")?.let { array ->
+          (0 until array.length()).mapNotNull { i ->
+            array.optString(i).trim().takeIf { it.isNotBlank() }
+          }
+        } ?: emptyList(),
+      resultTitle = obj.optString("result_title").trim(),
     )
   }
 

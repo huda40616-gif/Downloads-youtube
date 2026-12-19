@@ -224,6 +224,38 @@ class SettingsRepository(private val context: Context) {
     }
   }
 
+  /**
+   * Simpan path hasil satu job dari kabar selesai skrip.
+   *
+   * Terpisah dari [updateJobStatus] dengan sengaja: status selesai bisa lebih
+   * dulu datang dari pending intent, dan aturan status akan mengabaikan kabar
+   * selesai kedua. Path-nya tidak boleh ikut terbuang gara-gara itu.
+   */
+  suspend fun saveJobResult(
+    jobId: String,
+    videoPath: String,
+    subtitlePath: String,
+    title: String?,
+  ) {
+    if (jobId.isBlank()) return
+    context.termuxTubeDataStore.edit { prefs ->
+      val current = parseHistory(prefs[Keys.JOB_HISTORY_JSON].orEmpty())
+      if (current.none { it.id == jobId }) return@edit
+      prefs[Keys.JOB_HISTORY_JSON] =
+        encodeHistory(
+          current.map { record ->
+            if (record.id != jobId) record
+            else
+              record.copy(
+                resultVideoPath = videoPath,
+                resultSubtitlePath = subtitlePath,
+                resultTitle = title,
+              )
+          }
+        )
+    }
+  }
+
   suspend fun clearHistory() {
     context.termuxTubeDataStore.edit { prefs -> prefs[Keys.JOB_HISTORY_JSON] = "[]" }
   }
@@ -259,6 +291,9 @@ class SettingsRepository(private val context: Context) {
                   OutputMode.entries.any { it.id == id }
                 } ?: OutputMode.SOFTSUB.id,
               maxHeight = obj.optInt("maxHeight", 720).let { if (it == 1080) 1080 else 720 },
+              resultVideoPath = obj.optString("resultVideoPath").takeIf { it.isNotBlank() },
+              resultSubtitlePath = obj.optString("resultSubtitlePath").takeIf { it.isNotBlank() },
+              resultTitle = obj.optString("resultTitle").takeIf { it.isNotBlank() },
             )
           )
         }
@@ -287,6 +322,9 @@ class SettingsRepository(private val context: Context) {
           put("message", item.message)
           put("outputModeId", item.outputModeId)
           put("maxHeight", item.maxHeight)
+          item.resultVideoPath?.let { put("resultVideoPath", it) }
+          item.resultSubtitlePath?.let { put("resultSubtitlePath", it) }
+          item.resultTitle?.let { put("resultTitle", it) }
         }
       )
     }

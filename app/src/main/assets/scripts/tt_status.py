@@ -21,7 +21,12 @@ Kontrak payload (jangan diubah tanpa mengubah aplikasi)::
 
     {"job_id": str, "state": "running"|"done"|"failed", "stage": str,
      "label": str, "current": int|null, "total": int|null,
-     "percent": float|null, "message": str, "ts": int}
+     "percent": float|null, "message": str, "ts": int,
+     "outputs": [str], "result_title": str}
+
+``outputs`` dan ``result_title`` hanya terisi pada kabar selesai.  Daftarnya
+persis yang juga masuk ``done.json``, jadi aplikasi tidak perlu menebak nama
+berkas dari judul; tombol "Buka di TerClipper" memakai path persis ini.
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ import subprocess
 import sys
 import time
 
-TT_SCRIPTS_VERSION = "2.1.0"
+TT_SCRIPTS_VERSION = "2.2.0"
 
 VALID_STATES = ("running", "done", "failed")
 TERMUX_AM = "/data/data/com.termux/files/usr/bin/am"
@@ -61,6 +66,8 @@ def build_payload(
     percent: float | None = None,
     message: str = "",
     ts: int | None = None,
+    outputs: list[str] | None = None,
+    result_title: str = "",
 ) -> dict:
     if state not in VALID_STATES:
         raise ValueError(f"state tidak dikenal: {state!r} (pilih {VALID_STATES})")
@@ -75,6 +82,8 @@ def build_payload(
         "percent": None if percent is None else round(float(percent), 1),
         "message": str(message or ""),
         "ts": int(time.time()) if ts is None else int(ts),
+        "outputs": [str(x) for x in (outputs or []) if str(x).strip()],
+        "result_title": str(result_title or ""),
     }
 
 
@@ -139,6 +148,8 @@ def send_progress(
     status_file: str | None = None,
     ts: int | None = None,
     am_path: str | None = None,
+    outputs: list[str] | None = None,
+    result_title: str = "",
 ) -> dict:
     """Kirim satu payload progress; kembalikan payload-nya.
 
@@ -146,7 +157,8 @@ def send_progress(
     ``status.json`` juga ditelan: pelaporan tidak boleh menjatuhkan job.
     """
     payload = build_payload(
-        job_id, state, stage, label, current, total, percent, message, ts
+        job_id, state, stage, label, current, total, percent, message, ts,
+        outputs=outputs, result_title=result_title,
     )
     if status_file:
         try:
@@ -267,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mode", default="")
     p.add_argument("--output", action="append", default=[],
                    help="File hasil; boleh diulang")
+    p.add_argument("--result-title", default="",
+                   help="Judul video untuk tombol Buka di TerClipper")
     p.add_argument("--print-version", action="store_true")
     p.add_argument("--print-failed-message", metavar="STATUS_JSON", default=None,
                    help="Cetak message bila status.json itu berstatus failed")
@@ -292,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
         args.job_id, args.state, args.stage, args.label, args.current,
         args.total, args.percent, args.message,
         app_package=args.app_package, status_file=args.status_file,
+        outputs=args.output, result_title=args.result_title,
     )
     return 0
 

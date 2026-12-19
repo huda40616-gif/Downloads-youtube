@@ -213,6 +213,11 @@ fun JobProgressCard(
         }
       }
 
+      val clipResult = job.clipResult
+      if (job.terminalStatus == JobStatus.DONE && clipResult != null) {
+        TerClipperButton(result = clipResult)
+      }
+
       val notice = job.notice
       if (!notice.isNullOrBlank()) {
         Text(

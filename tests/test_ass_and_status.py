@@ -110,7 +110,8 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(payload, {
             "job_id": "job-1", "state": "running", "stage": "translate",
             "label": "Menerjemahkan", "current": 3, "total": 12,
-            "percent": 25.0, "message": "Batch 3", "ts": 1700000000})
+            "percent": 25.0, "message": "Batch 3", "ts": 1700000000,
+            "outputs": [], "result_title": ""})
         self.assertIsInstance(payload["percent"], float)
         empty = tt_status.build_payload("j", "failed", "download")
         self.assertIsNone(empty["current"])
@@ -145,6 +146,19 @@ class StatusTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(tt_status.main(["--print-failed-message", status]), 0)
 
+    def test_done_broadcast_carries_exact_outputs_and_title(self):
+        # Tombol "Buka di TerClipper" memakai path persis ini; aplikasi tidak
+        # boleh menebaknya dari judul karena Download berisi banyak film.
+        payload = tt_status.build_payload(
+            "j", "done", "done", message="siap",
+            outputs=["/dl/Film [abc].mkv", "/dl/Film [abc].id.srt", ""],
+            result_title="Film")
+        self.assertEqual(payload["outputs"],
+                         ["/dl/Film [abc].mkv", "/dl/Film [abc].id.srt"])
+        self.assertEqual(payload["result_title"], "Film")
+        running = tt_status.build_payload("j", "running", "translate")
+        self.assertEqual((running["outputs"], running["result_title"]), ([], ""))
+
     def test_done_json_marks_a_job_as_safe_to_clean(self):
         with tempfile.TemporaryDirectory() as folder:
             done = os.path.join(folder, "done.json")
@@ -152,20 +166,20 @@ class StatusTest(unittest.TestCase):
             data = json.load(open(done, encoding="utf-8"))
         self.assertEqual(data["video_id"], "abc123")
         self.assertEqual(data["outputs"], ["/dl/film.mkv"])
-        self.assertEqual(data["scripts_version"], "2.1.0")
+        self.assertEqual(data["scripts_version"], "2.2.0")
 
     def test_script_version_markers_are_present_verbatim(self):
         scripts = os.path.join(os.path.dirname(os.path.abspath(tt_status.__file__)))
         opener = open(os.path.join(scripts, "termux-url-opener"), encoding="utf-8").read()
-        self.assertIn('TT_SCRIPTS_VERSION="2.1.0"', opener)
-        self.assertEqual(tt_status.TT_SCRIPTS_VERSION, "2.1.0")
+        self.assertIn('TT_SCRIPTS_VERSION="2.2.0"', opener)
+        self.assertEqual(tt_status.TT_SCRIPTS_VERSION, "2.2.0")
         # Semua skrip Python membawa penanda yang sama persis: aplikasi
         # membacanya sebelum menimpa apa pun di tablet, dan satu skrip yang
         # tertinggal berarti satu skrip yang bisa ditimpa versi lebih tua.
         for name in ("tt_status.py", "tt_subtitles.py", "translate_ai.py",
                      "srt_to_ass.py", "make_metadata.py"):
             self.assertIsNotNone(
-                re.search(r'^TT_SCRIPTS_VERSION = "2\.1\.0"$',
+                re.search(r'^TT_SCRIPTS_VERSION = "2\.2\.0"$',
                           open(os.path.join(scripts, name), encoding="utf-8").read(),
                           re.M), name)
 

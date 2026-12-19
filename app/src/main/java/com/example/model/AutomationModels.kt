@@ -307,6 +307,14 @@ data class JobRecord(
   val message: String,
   val outputModeId: String = OutputMode.SOFTSUB.id,
   val maxHeight: Int = 720,
+  /**
+   * Path hasil persis dari kabar selesai skrip (v2.2.0 ke atas). Riwayat lama
+   * tidak punya ini dan memang tidak bisa direka ulang dari judul, jadi hasil
+   * lama tidak mendapat tombol TerClipper.
+   */
+  val resultVideoPath: String? = null,
+  val resultSubtitlePath: String? = null,
+  val resultTitle: String? = null,
 )
 
 data class UserSettings(
