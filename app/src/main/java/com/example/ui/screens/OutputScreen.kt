@@ -142,7 +142,7 @@ fun OutputScreen(
             color = MaterialTheme.colorScheme.onBackground,
           )
           Text(
-            text = "Folder Download, job di Termux, lima skrip beserta font, dan riwayat job",
+            text = "Folder Download, job di Termux, enam skrip beserta font, dan riwayat job",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -261,7 +261,7 @@ fun OutputScreen(
           )
           Text(
             text =
-              "Lima skrip versi ${TermuxScripts.SCRIPTS_VERSION} dari assets aplikasi, plus font Montserrat ke ~/fonts/. Termux memeriksa versi yang sudah ada dulu: skrip tablet yang lebih baru tidak ditimpa, dan berkas lama selalu dicadangkan dengan stempel waktu.",
+              "Enam skrip versi ${TermuxScripts.SCRIPTS_VERSION} dari assets aplikasi, plus font Montserrat ke ~/fonts/. Termux memeriksa versi yang sudah ada dulu: skrip tablet yang lebih baru tidak ditimpa, dan berkas lama selalu dicadangkan dengan stempel waktu.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

@@ -16,6 +16,8 @@ import com.example.model.JobStatus
 import com.example.model.ModelConfig
 import com.example.model.OutputMode
 import com.example.model.UserSettings
+import com.example.termux.VideoMetadata
+import com.example.termux.VideoMetadataParser
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -23,6 +25,24 @@ import org.json.JSONObject
 
 private val Context.termuxTubeDataStore: DataStore<Preferences> by
   preferencesDataStore(name = "termuxtube_prefs")
+
+/**
+ * Metadata terakhir yang dikabarkan Termux, disimpan supaya aplikasi yang
+ * ditutup tidak menghapus teks yang baru saja dibuat.
+ *
+ * Hasil baik dan kegagalan disimpan terpisah dengan sengaja. Buat ulang yang
+ * gagal tidak boleh menghapus judul lama yang masih bagus, dan kegagalan yang
+ * belum dibereskan tetap terlihat sesudah aplikasi dibuka lagi, lengkap
+ * dengan tombol untuk mencobanya lagi.
+ */
+data class StoredMetadata(
+  val result: VideoMetadata? = null,
+  val failure: VideoMetadata? = null,
+  val selectedTitleIndex: Int = 0,
+) {
+  val hasAnything: Boolean
+    get() = result != null || failure != null
+}
 
 class SettingsRepository(private val context: Context) {
 
@@ -36,6 +56,10 @@ class SettingsRepository(private val context: Context) {
     val GEMINI_MODEL = stringPreferencesKey("gemini_model")
     val GEMINI_FALLBACK_MODEL = stringPreferencesKey("gemini_fallback_model")
     val JOB_HISTORY_JSON = stringPreferencesKey("job_history_json")
+    val WANT_METADATA = booleanPreferencesKey("want_metadata")
+    val LAST_METADATA_JSON = stringPreferencesKey("last_metadata_json")
+    val LAST_METADATA_FAILURE_JSON = stringPreferencesKey("last_metadata_failure_json")
+    val SELECTED_TITLE_INDEX = intPreferencesKey("selected_title_index")
   }
 
   val settingsFlow: Flow<UserSettings> =
@@ -52,6 +76,27 @@ class SettingsRepository(private val context: Context) {
           prefs[Keys.GEMINI_FALLBACK_MODEL]
             ?.takeIf { it.isNotBlank() && !ModelConfig.isRetiredModel(it) }
             ?: ModelConfig.GEMINI_FALLBACK_MODEL,
+        // Belum pernah dipilih berarti menyala; sesudah itu pilihan tersimpan
+        // yang menang, termasuk kalau pengguna mematikannya.
+        wantMetadata = prefs[Keys.WANT_METADATA] ?: true,
+      )
+    }
+
+  val metadataFlow: Flow<StoredMetadata> =
+    context.termuxTubeDataStore.data.map { prefs ->
+      // Dibaca lewat parser yang sama dengan broadcastnya, jadi simpanan yang
+      // rusak atau dari versi kontrak lain diabaikan, bukan ditampilkan.
+      val result =
+        prefs[Keys.LAST_METADATA_JSON]?.takeIf { it.isNotBlank() }
+          ?.let { VideoMetadataParser.parseJson(it) }?.takeIf { it.isOk }
+      StoredMetadata(
+        result = result,
+        failure =
+          prefs[Keys.LAST_METADATA_FAILURE_JSON]?.takeIf { it.isNotBlank() }
+            ?.let { VideoMetadataParser.parseJson(it) }?.takeIf { !it.isOk },
+        selectedTitleIndex =
+          (prefs[Keys.SELECTED_TITLE_INDEX] ?: 0)
+            .coerceIn(0, ((result?.titles?.size ?: 1) - 1).coerceAtLeast(0)),
       )
     }
 
@@ -90,12 +135,45 @@ class SettingsRepository(private val context: Context) {
         settings.geminiFallbackModel.trim().takeIf {
           it.isNotEmpty() && !ModelConfig.isRetiredModel(it)
         } ?: ModelConfig.GEMINI_FALLBACK_MODEL
+      prefs[Keys.WANT_METADATA] = settings.wantMetadata
     }
     return null
   }
 
   suspend fun setRunInBackground(enabled: Boolean) {
     context.termuxTubeDataStore.edit { prefs -> prefs[Keys.RUN_IN_BACKGROUND] = enabled }
+  }
+
+  suspend fun setWantMetadata(enabled: Boolean) {
+    context.termuxTubeDataStore.edit { prefs -> prefs[Keys.WANT_METADATA] = enabled }
+  }
+
+  /** Metadata baru yang berhasil juga membereskan kegagalan sebelumnya. */
+  suspend fun saveMetadataResult(metadata: VideoMetadata) {
+    if (!metadata.isOk) return
+    context.termuxTubeDataStore.edit { prefs ->
+      prefs[Keys.LAST_METADATA_JSON] = VideoMetadataParser.encode(metadata)
+      prefs.remove(Keys.LAST_METADATA_FAILURE_JSON)
+      prefs[Keys.SELECTED_TITLE_INDEX] = 0
+    }
+  }
+
+  /** Kegagalan disimpan di tempatnya sendiri; hasil lama tidak disentuh. */
+  suspend fun saveMetadataFailure(metadata: VideoMetadata) {
+    if (metadata.isOk) return
+    context.termuxTubeDataStore.edit { prefs ->
+      prefs[Keys.LAST_METADATA_FAILURE_JSON] = VideoMetadataParser.encode(metadata)
+    }
+  }
+
+  suspend fun clearMetadataFailure() {
+    context.termuxTubeDataStore.edit { prefs -> prefs.remove(Keys.LAST_METADATA_FAILURE_JSON) }
+  }
+
+  suspend fun setSelectedTitleIndex(index: Int) {
+    context.termuxTubeDataStore.edit { prefs ->
+      prefs[Keys.SELECTED_TITLE_INDEX] = index.coerceAtLeast(0)
+    }
   }
 
   suspend fun addJobRecord(record: JobRecord) {

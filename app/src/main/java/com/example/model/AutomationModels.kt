@@ -80,6 +80,16 @@ enum class AutomationMode(
     usesTranscriptLang = true,
     usesVideoQuality = true,
   ),
+  ;
+
+  /**
+   * Mode yang menghasilkan subtitle Indonesia (4, 5, dan 6). Subtitle itulah
+   * bahan judul, deskripsi, dan hashtag, jadi pilihan metadata hanya berlaku
+   * untuk mode-mode ini. Skripnya sendiri juga melewati metadata untuk mode
+   * lain, tetapi aplikasi tidak perlu menjanjikan yang tidak akan terjadi.
+   */
+  val producesIndonesianSubtitles: Boolean
+    get() = code == 4 || code == 5 || code == 6
 }
 
 /**
@@ -308,6 +318,12 @@ data class UserSettings(
   val runInBackground: Boolean = false,
   val geminiModel: String = ModelConfig.GEMINI_DEFAULT_MODEL,
   val geminiFallbackModel: String = ModelConfig.GEMINI_FALLBACK_MODEL,
+  /**
+   * Siapkan judul, deskripsi, dan hashtag sesudah subtitle Indonesia selesai.
+   * Bawaannya menyala, karena teks itu bagian dari hasil yang memang diminta;
+   * sekali pengguna mengubahnya, pilihan tersimpan itulah yang dipakai.
+   */
+  val wantMetadata: Boolean = true,
 )
 
 /** Satu permintaan job yang utuh, supaya tanda tangan fungsi tidak membengkak. */
@@ -322,6 +338,8 @@ data class AutomationRequest(
   val subtitleStyle: SubtitleStyle,
   val outputMode: OutputMode,
   val maxHeight: Int,
+  /** Kirim --metadata ke opener. Sudah disaring per mode oleh pemanggil. */
+  val wantMetadata: Boolean = false,
 )
 
 sealed class TermuxLaunchResult {

@@ -35,7 +35,7 @@ yang rapi tidak membuat transkrip Arab yang keliru jadi benar.
 
 from __future__ import annotations
 
-TT_SCRIPTS_VERSION = "2.0.0"
+TT_SCRIPTS_VERSION = "2.1.0"
 
 import argparse
 import json

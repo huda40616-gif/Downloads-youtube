@@ -174,7 +174,7 @@ fun JobProgressCard(
         }
       } else {
         Text(
-          text = event.label.ifBlank { event.stage.ifBlank { "Termux sedang bekerja." } },
+          text = event.label.ifBlank { stageDisplayLabel(event.stage) },
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurface,
         )
@@ -224,6 +224,29 @@ fun JobProgressCard(
     }
   }
 }
+
+/**
+ * Nama tahap yang bisa dibaca manusia, untuk kabar yang datang tanpa label.
+ * Skripnya sendiri selalu mengirim label, jadi ini jaring pengaman supaya
+ * kartu proses tidak pernah menampilkan kata mentah seperti "metadata".
+ */
+internal fun stageDisplayLabel(stage: String): String =
+  when (stage.trim().lowercase()) {
+    "prereq" -> "Memeriksa prasyarat"
+    "info" -> "Membaca info video"
+    "adopt" -> "Mengadopsi folder job lama"
+    "subtitle" -> "Mengambil transkrip Arab"
+    "clean" -> "Membersihkan timing transkrip"
+    "translate" -> "Menerjemahkan subtitle"
+    "condense" -> "Memadatkan cue yang terlalu cepat"
+    "download" -> "Mengunduh"
+    "ass" -> "Menata subtitle ASS"
+    "mux" -> "Menggabungkan softsub MKV"
+    "encode" -> "Membakar hardsub"
+    "metadata" -> "Membuat judul dan deskripsi"
+    "done" -> "Selesai"
+    else -> "Termux sedang bekerja."
+  }
 
 /** Batch untuk terjemahan, bagian untuk tahap lain yang ikut menghitung. */
 private fun counterNoun(stage: String): String {

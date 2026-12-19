@@ -22,7 +22,7 @@ set -uo pipefail
 # untuk televisi atau berbagi, dengan batas tinggi dan preset cepat.
 # ==============================================================================
 
-TT_SCRIPTS_VERSION="2.0.0"
+TT_SCRIPTS_VERSION="2.1.0"
 
 URL=""
 MODE=""
@@ -38,6 +38,9 @@ MAX_HEIGHT=720
 APP_PACKAGE="com.aistudio.termuxtube.kvrxnp"
 JOB_ID=""
 KEEP_TMP=0
+WANT_METADATA=0
+METADATA_ONLY=0
+RESEND_METADATA=0
 ADOPT_LEGACY=""
 NO_CONDENSE=0
 
@@ -163,6 +166,13 @@ Pakai: termux-url-opener [URL] [pilihan]
   --app-package PAKET       --job-id ID
   --keep-tmp                --adopt-legacy DIR
   --no-condense             --help
+  --metadata                sesudah subtitle Indonesia selesai, buat juga
+                            tiga judul, deskripsi, dan hashtag (teks siap
+                            salin; tidak ada yang diunggah)
+  --metadata-only           buat ulang metadata saja dari subtitle Indonesia
+                            yang sudah ada di folder job, tanpa unduhan
+  --resend-metadata         kirim ulang metadata.json yang sudah ada ke
+                            aplikasi, tanpa memanggil API
 
 Mode: 1 video, 2 audio MP3, 3 video + transkrip, 4 transkrip + terjemahan,
 5 transkrip + terjemahan OpenAI/Groq, 6 film + subtitle Indonesia.
@@ -194,6 +204,9 @@ while [ "$#" -gt 0 ]; do
     --job-id) JOB_ID="${2:-}"; shift 2 ;;
     --adopt-legacy) ADOPT_LEGACY="${2:-}"; shift 2 ;;
     --keep-tmp) KEEP_TMP=1; shift ;;
+    --metadata) WANT_METADATA=1; shift ;;
+    --metadata-only) METADATA_ONLY=1; shift ;;
+    --resend-metadata) RESEND_METADATA=1; shift ;;
     --no-condense) NO_CONDENSE=1; shift ;;
     --help|-h) usage; FINISHED=1; exit 0 ;;
     --*) die "Pilihan tidak dikenal: $1. Jalankan dengan --help untuk daftarnya." ;;
@@ -216,7 +229,13 @@ if [ -z "$URL" ]; then
 fi
 [ -n "$URL" ] || die "Tidak ada URL yang diberikan."
 
-if [ -z "$MODE" ]; then
+if [ "$METADATA_ONLY" -eq 1 ] && [ "$RESEND_METADATA" -eq 1 ]; then
+  die "--metadata-only dan --resend-metadata tidak bisa dipakai bersamaan; yang satu memanggil AI, yang lain sengaja tidak."
+fi
+# Pekerjaan metadata yang berdiri sendiri tidak punya mode unduhan, dan
+# memaksanya mengarang satu hanya akan membuka jalan ke unduhan yang tidak
+# diminta siapa pun.
+if [ -z "$MODE" ] && [ "$METADATA_ONLY" -eq 0 ] && [ "$RESEND_METADATA" -eq 0 ]; then
   [ -t 0 ] || die "Tidak ada mode yang diberikan (pakai --mode 1 sampai 6)."
   INTERACTIVE=1
   cat >&2 <<'EOF'
@@ -233,7 +252,7 @@ if [ -z "$MODE" ]; then
 EOF
   read -r -p "Pilih mode [1-6]: " MODE
 fi
-case "$MODE" in 1|2|3|4|5|6) ;; *) die "Mode tidak dikenal: $MODE (gunakan 1-6)" ;; esac
+case "$MODE" in ""|1|2|3|4|5|6) ;; *) die "Mode tidak dikenal: $MODE (gunakan 1-6)" ;; esac
 
 if [ "$MODE" = "5" ] && [ "$PROVIDER" = "gemini" ]; then
   if [ "$INTERACTIVE" -eq 1 ]; then
@@ -258,15 +277,31 @@ fi
 check_prerequisites() {
   stage prereq "Memeriksa prasyarat" "yt-dlp, python3, ffmpeg, skrip TermuxTube"
   local missing=() cmd script
-  for cmd in yt-dlp python3 ffmpeg ffprobe; do
+  local needed=(yt-dlp python3 ffmpeg ffprobe)
+  if [ "$RESEND_METADATA" -eq 1 ] || [ "$METADATA_ONLY" -eq 1 ]; then
+    # Mengirim ulang metadata tidak boleh gagal gara-gara yt-dlp belum
+    # terpasang.  ffprobe tetap berguna untuk durasi dan orientasi, tapi
+    # info.json job bisa menggantikannya, jadi ia tidak wajib di sini.
+    needed=(python3)
+  fi
+  for cmd in "${needed[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
   done
   if [ "${#missing[@]}" -gt 0 ]; then
     die "Belum terpasang di Termux: ${missing[*]}. Jalankan Setup Dependensi di aplikasi, atau manual: pkg install -y python ffmpeg && pip install -U yt-dlp"
   fi
   for script in tt_status.py tt_subtitles.py translate_ai.py srt_to_ass.py; do
-    [ -f "$SCRIPT_DIR/$script" ] || die "Skrip $script tidak ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi supaya keempatnya terkirim utuh."
+    [ -f "$SCRIPT_DIR/$script" ] || die "Skrip $script tidak ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi supaya semuanya terkirim utuh."
   done
+  if [ ! -f "$SCRIPT_DIR/make_metadata.py" ]; then
+    if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ]; then
+      die "Skrip make_metadata.py tidak ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi, lalu coba lagi."
+    elif [ "$WANT_METADATA" -eq 1 ]; then
+      # Filmnya tidak boleh batal gara-gara langkah pilihan.  Langkah
+      # metadatanya sendiri yang akan mencatat lewatan ini nanti.
+      log "make_metadata.py belum ada di $SCRIPT_DIR; job utama tetap jalan tanpa metadata."
+    fi
+  fi
 }
 
 prepare_folders() {
@@ -315,6 +350,9 @@ identify_video() {
   if [ -z "$VIDEO_ID" ]; then
     # Tautan pendek atau bentuk yang tidak dikenal: satu ekstraksi untuk ID,
     # dan info-json-nya dipakai lagi untuk judul, bukan dibuang.
+    if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ]; then
+      die "ID video tidak terbaca dari tautan ini, dan pekerjaan metadata tidak mengunduh info video. Pakai tautan YouTube biasa untuk video yang sama."
+    fi
     stage info "Membaca info video" "$URL"
     pending="$TMP_DIR/.info-$$.json"
     fetch_info "$pending" || die "yt-dlp tidak bisa membaca video ini. Periksa tautannya, lalu coba lagi."
@@ -381,7 +419,7 @@ adopt_legacy() {
 ensure_title() {
   [ -n "$BASE_NAME" ] && return 0
   if [ ! -s "$JOB_DIR/title.txt" ]; then
-    if [ ! -s "$JOB_DIR/info.json" ]; then
+    if [ ! -s "$JOB_DIR/info.json" ] && [ "$METADATA_ONLY" -eq 0 ] && [ "$RESEND_METADATA" -eq 0 ]; then
       stage info "Membaca info video" "Judul dan ukuran"
       fetch_info "$JOB_DIR/info.json" || true
     fi
@@ -781,6 +819,87 @@ make_hardsub() {
   OUTPUTS+=("$OUT_DIR/$BASE_NAME.hardsub.mp4")
 }
 
+# ------------------------------------------------------------------------------
+# Metadata: tiga judul, deskripsi, hashtag.  Teks siap salin, bukan unggahan.
+# ------------------------------------------------------------------------------
+
+# run_metadata OUTPUT_KIND [pilihan tambahan untuk make_metadata.py]
+run_metadata() {
+  local kind="$1"; shift
+  # Berkas sumber memberi durasi dan orientasi yang sebenarnya, termasuk
+  # rotasi.  Kalau tidak ada (mode subtitle saja, misalnya), make_metadata
+  # memakai info.json job, dan #shorts tidak ditebak dari data yang kurang.
+  [ -n "$SOURCE_VIDEO" ] || find_source_video || true
+  local args=(--subtitle "$JOB_DIR/translated.id.srt"
+              --source-url "$URL" --video-id "$VIDEO_ID"
+              --job-id "${JOB_ID:-$VIDEO_ID}" --app-package "$APP_PACKAGE"
+              --original-title "$SAFE_TITLE"
+              --info-json "$JOB_DIR/info.json"
+              --done-json "$JOB_DIR/done.json"
+              --output-kind "$kind"
+              --out-json "$OUT_DIR/$BASE_NAME.metadata.json"
+              --out-txt "$OUT_DIR/$BASE_NAME.metadata.txt"
+              --job-json "$JOB_DIR/metadata.json"
+              --provider "$PROVIDER" --model "$MODEL"
+              --status-file "$STATUS_FILE")
+  [ -n "$SOURCE_VIDEO" ] && args+=(--video-file "$SOURCE_VIDEO")
+  [ -n "$FALLBACK_MODEL" ] && args+=(--fallback-model "$FALLBACK_MODEL")
+  python3 "$SCRIPT_DIR/make_metadata.py" "${args[@]}" "$@" >&2
+}
+
+# Langkah pilihan di dalam job biasa.  Kegagalan apa pun di sini dicatat dan
+# dikabarkan ke aplikasi sebagai metadata yang gagal, tapi film yang sudah
+# selesai tetap selesai: done.json tetap ditulis dan kode keluar tetap 0.
+maybe_make_metadata() {  # $1 softsub-mkv|hardsub-mp4|subtitle
+  [ "$WANT_METADATA" -eq 1 ] || return 0
+  if [ ! -f "$SCRIPT_DIR/make_metadata.py" ]; then
+    log "Metadata dilewati: make_metadata.py belum ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi, lalu buat metadatanya dari subtitle yang sudah ada."
+    return 0
+  fi
+  stage metadata "Membuat judul dan deskripsi" "Tiga judul Indonesia, deskripsi siap salin, dan hashtag"
+  if run_metadata "$1"; then
+    [ -f "$OUT_DIR/$BASE_NAME.metadata.json" ] && OUTPUTS+=("$OUT_DIR/$BASE_NAME.metadata.json")
+    [ -f "$OUT_DIR/$BASE_NAME.metadata.txt" ] && OUTPUTS+=("$OUT_DIR/$BASE_NAME.metadata.txt")
+    log "Metadata tersimpan di samping hasilnya: $BASE_NAME.metadata.txt"
+  else
+    log "Metadata gagal dibuat, tapi hasil utamanya sudah selesai dan tidak terpengaruh. Sebabnya dikirim ke aplikasi; metadata bisa dibuat ulang nanti dari subtitle yang sudah ada, tanpa mengunduh filmnya lagi."
+  fi
+  return 0
+}
+
+note_metadata_skipped() {
+  [ "$WANT_METADATA" -eq 1 ] || return 0
+  log "Metadata dilewati: mode $MODE tidak menghasilkan subtitle Indonesia, padahal subtitle itulah bahan judul dan deskripsinya. Jalankan mode subtitle Indonesia atau mode film untuk tautan ini kalau metadatanya diinginkan."
+}
+
+# --metadata-only dan --resend-metadata.  Di sini metadata adalah satu-satunya
+# pekerjaan, jadi kegagalan memang jadi kode keluar nonzero -- tapi broadcast
+# gagalnya tetap dikirim lebih dulu oleh make_metadata.py, dan tidak ada
+# unduhan atau terjemahan yang terjadi di jalur ini.
+run_standalone_metadata() {
+  ensure_title
+  local label="Membuat judul dan deskripsi"
+  local extra=(--standalone)
+  if [ "$RESEND_METADATA" -eq 1 ]; then
+    label="Mengirim ulang metadata"
+    extra+=(--resend)
+    stage metadata "$label" "Dari metadata.json yang sudah ada, tanpa memanggil API"
+  else
+    stage metadata "$label" "Dari subtitle Indonesia yang sudah ada, tanpa unduhan"
+  fi
+  if run_metadata "" "${extra[@]}"; then
+    send_status done metadata "Metadata selesai" \
+      "Tiga judul, deskripsi, dan hashtag untuk $SAFE_TITLE siap disalin." "" "" 100
+    FINISHED=1
+    notify_done "TermuxTube: metadata selesai" "$SAFE_TITLE"
+    log "Metadata selesai untuk $SAFE_TITLE."
+    return 0
+  fi
+  # make_metadata sudah mengirim sebab persisnya (broadcast metadata dan
+  # status.json); trap meneruskannya tanpa menimpanya.
+  exit 1
+}
+
 finish() {
   local summary="$1"
   # Folder job tidak dibersihkan dari sini, bahkan tanpa --keep-tmp.  done.json
@@ -814,18 +933,25 @@ check_prerequisites
 prepare_folders
 identify_video
 
+if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ]; then
+  run_standalone_metadata
+  exit 0
+fi
+
 case "$MODE" in
   1)
     download_video
     ensure_title
     check_space "$OUT_DIR" $(( $(file_mb "$SOURCE_VIDEO") + 50 )) "menyalin video"
     copy_output "$SOURCE_VIDEO" "$BASE_NAME.${SOURCE_VIDEO##*.}"
+    note_metadata_skipped
     finish "$SAFE_TITLE tersimpan sebagai video."
     ;;
   2)
     download_audio
     ensure_title
     copy_output "$JOB_DIR/audio.mp3" "$BASE_NAME.mp3"
+    note_metadata_skipped
     finish "$SAFE_TITLE tersimpan sebagai MP3."
     ;;
   3)
@@ -835,6 +961,7 @@ case "$MODE" in
     check_space "$OUT_DIR" $(( $(file_mb "$SOURCE_VIDEO") + 50 )) "menyalin video"
     copy_output "$SOURCE_VIDEO" "$BASE_NAME.${SOURCE_VIDEO##*.}"
     copy_output "$JOB_DIR/cleaned.srt" "$BASE_NAME.$SUB_LANG_USED.srt"
+    note_metadata_skipped
     finish "$SAFE_TITLE tersimpan dengan transkrip $SUB_LANG_USED."
     ;;
   4|5)
@@ -844,6 +971,7 @@ case "$MODE" in
     ensure_title
     copy_output "$JOB_DIR/cleaned.srt" "$BASE_NAME.$SUB_LANG_USED.srt"
     copy_output "$JOB_DIR/translated.id.srt" "$BASE_NAME.id.srt"
+    maybe_make_metadata subtitle
     finish "Subtitle Indonesia $SAFE_TITLE selesai."
     ;;
   6)
@@ -857,6 +985,8 @@ case "$MODE" in
     copy_output "$JOB_DIR/cleaned.srt" "$BASE_NAME.$SUB_LANG_USED.srt"
     copy_output "$JOB_DIR/translated.id.srt" "$BASE_NAME.id.srt"
     copy_output "$JOB_DIR/styled.ass" "$BASE_NAME.id.ass"
+    if [ "$OUTPUT_KIND" = "hardsub" ]; then maybe_make_metadata hardsub-mp4
+    else maybe_make_metadata softsub-mkv; fi
     finish "$SAFE_TITLE selesai dengan subtitle Indonesia ($OUTPUT_KIND)."
     ;;
 esac

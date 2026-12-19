@@ -35,7 +35,7 @@ import subprocess
 import sys
 import time
 
-TT_SCRIPTS_VERSION = "2.0.0"
+TT_SCRIPTS_VERSION = "2.1.0"
 
 VALID_STATES = ("running", "done", "failed")
 TERMUX_AM = "/data/data/com.termux/files/usr/bin/am"
@@ -78,14 +78,52 @@ def build_payload(
     }
 
 
-def _write_json_atomic(path: str, data: dict) -> None:
+def write_json_atomic(path: str, data: dict) -> None:
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     tmp = f"{path}.tmp{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+_write_json_atomic = write_json_atomic
+
+
+def send_broadcast(app_package: str | None, action_suffix: str, payload: dict,
+                   am_path: str | None = None) -> bool:
+    """Kirim satu broadcast ``<paket>.<action_suffix>`` ber-``payload_b64``.
+
+    Progress (``TT_PROGRESS``) dan metadata (``TT_METADATA``) lewat pintu yang
+    sama ini, jadi cara mencari ``am`` dan cara menelan kegagalannya tidak
+    bisa berbeda di antara keduanya.  Mengembalikan True hanya kalau ``am``
+    benar-benar dijalankan; tidak pernah melempar, karena kabar yang hilang
+    tidak boleh menjatuhkan pekerjaan yang dikabarkannya.
+    """
+    package = (app_package or "").strip()
+    if not package:
+        return False
+    am = am_path if am_path is not None else find_am()
+    if not am:
+        return False
+    encoded = base64.b64encode(
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    ).decode("ascii")
+    try:
+        subprocess.run(
+            [am, "broadcast", "-a", f"{package}.{action_suffix}",
+             "--es", "payload_b64", encoded],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
 
 
 def send_progress(
@@ -116,31 +154,7 @@ def send_progress(
         except OSError:
             pass
 
-    package = (app_package or "").strip()
-    if package:
-        am = am_path if am_path is not None else find_am()
-        if am:
-            encoded = base64.b64encode(
-                json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            ).decode("ascii")
-            try:
-                subprocess.run(
-                    [
-                        am,
-                        "broadcast",
-                        "-a",
-                        f"{package}.TT_PROGRESS",
-                        "--es",
-                        "payload_b64",
-                        encoded,
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
+    send_broadcast(app_package, "TT_PROGRESS", payload, am_path=am_path)
     return payload
 
 

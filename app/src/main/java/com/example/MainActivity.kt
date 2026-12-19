@@ -156,6 +156,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
   val homeState by viewModel.homeState.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val jobHistory by viewModel.jobHistory.collectAsStateWithLifecycle()
+  val metadata by viewModel.metadata.collectAsStateWithLifecycle()
   val modelCheckState by viewModel.modelCheckState.collectAsStateWithLifecycle()
 
   val permissionLauncher =
@@ -329,6 +330,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
               HomeScreen(
                 state = homeState,
                 settings = settings,
+                metadata = metadata,
                 onUrlChange = viewModel::onUrlChange,
                 onPasteUrl = viewModel::onPasteUrl,
                 onClearUrl = viewModel::clearUrl,
@@ -342,6 +344,12 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 onDismissActiveJob = viewModel::dismissActiveJob,
                 onToggleSafeGuides = viewModel::toggleSafeAreaGuides,
                 onToggleBackground = viewModel::toggleRunInBackground,
+                onToggleMetadata = viewModel::toggleWantMetadata,
+                onSelectMetadataTitle = viewModel::selectMetadataTitle,
+                onRegenerateMetadata = viewModel::regenerateMetadata,
+                onResendMetadata = viewModel::resendMetadata,
+                onDismissMetadataFailure = viewModel::dismissMetadataFailure,
+                onNotice = viewModel::notifyMessage,
                 onStartProcess = viewModel::startAutomation,
                 onSetupDependencies = viewModel::runSetupDependencies,
                 onDeployScripts = viewModel::deployBackendScripts,

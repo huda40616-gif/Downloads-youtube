@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Terminal
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.StoredMetadata
 import com.example.model.AiProvider
 import com.example.model.AutomationMode
 import com.example.model.DEFAULT_TRANSCRIPT_LANG
@@ -97,6 +99,7 @@ import com.example.termux.TermuxRunner
 import com.example.ui.HomeUiState
 import com.example.ui.toRequest
 import com.example.ui.components.JobProgressCard
+import com.example.ui.components.MetadataCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioCard
@@ -109,6 +112,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 fun HomeScreen(
   state: HomeUiState,
   settings: UserSettings,
+  metadata: StoredMetadata,
   onUrlChange: (String) -> Unit,
   onPasteUrl: (String) -> Unit,
   onClearUrl: () -> Unit,
@@ -122,6 +126,12 @@ fun HomeScreen(
   onDismissActiveJob: () -> Unit,
   onToggleSafeGuides: () -> Unit,
   onToggleBackground: (Boolean) -> Unit,
+  onToggleMetadata: (Boolean) -> Unit,
+  onSelectMetadataTitle: (Int) -> Unit,
+  onRegenerateMetadata: (String) -> Unit,
+  onResendMetadata: (String) -> Unit,
+  onDismissMetadataFailure: () -> Unit,
+  onNotice: (String) -> Unit,
   onStartProcess: () -> Unit,
   onSetupDependencies: () -> Unit,
   onDeployScripts: () -> Unit,
@@ -235,6 +245,21 @@ fun HomeScreen(
         }
       }
 
+      // Teks yang sudah disiapkan juga di atas: inilah yang dicari pengguna
+      // waktu membuka aplikasi lagi, dan ia memang disimpan untuk itu.
+      item {
+        MetadataCard(
+          metadata = metadata,
+          jobRunning = state.activeJob?.isTerminal == false,
+          onSelectTitle = onSelectMetadataTitle,
+          onRegenerate = onRegenerateMetadata,
+          onResend = onResendMetadata,
+          onDismissFailure = onDismissMetadataFailure,
+          onCopyText = onCopyText,
+          onNotice = onNotice,
+        )
+      }
+
       // Quick Termux Setup & Dependency Strip
       item {
         StudioCard(
@@ -264,7 +289,7 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "python • ffmpeg • yt-dlp • termux-api • termux-am • lima skrip • font",
+                text = "python • ffmpeg • yt-dlp • termux-api • termux-am • enam skrip • font",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -827,6 +852,99 @@ fun HomeScreen(
             onSelectStyle = onSelectSubtitleStyle,
             onToggleSafeGuides = onToggleSafeGuides,
           )
+        }
+      }
+
+      // Judul, deskripsi, dan hashtag
+      item {
+        val modeMakesSubtitles = state.selectedMode.producesIndonesianSubtitles
+        val jobRunning = state.activeJob?.isTerminal == false
+        val hasUrl = TermuxRunner.isValidYouTubeUrl(TermuxRunner.extractYouTubeUrl(state.url))
+        StudioCard {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(
+                text = "Siapkan judul, deskripsi & hashtag",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text =
+                  when {
+                    !modeMakesSubtitles ->
+                      "Mode ini tidak menghasilkan subtitle Indonesia, padahal subtitle " +
+                        "itulah bahan judul dan deskripsinya. Pilihanmu tetap tersimpan " +
+                        "untuk mode 4, 5, dan 6."
+                    settings.wantMetadata ->
+                      "Sesudah subtitle Indonesia selesai, Termux membuat tiga judul, " +
+                        "deskripsi siap salin, dan hashtag. Satu panggilan AI tambahan, " +
+                        "dan kalau langkah ini gagal, film dan subtitlenya tetap selesai."
+                    else ->
+                      "Mati, jadi job ini berhenti di subtitle dan videonya. Teksnya " +
+                        "tetap bisa dibuat kapan pun dari subtitle yang sudah ada."
+                  },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = settings.wantMetadata,
+              onCheckedChange = onToggleMetadata,
+              enabled = modeMakesSubtitles,
+              colors =
+                SwitchDefaults.colors(
+                  checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                  checkedTrackColor = MaterialTheme.colorScheme.primary,
+                ),
+              modifier = Modifier.testTag("metadata_switch"),
+            )
+          }
+
+          Text(
+            text =
+              "Sudah punya subtitle Indonesia untuk tautan di atas? Teksnya bisa dibuat " +
+                "sendiri, tanpa mengunduh atau menerjemahkan ulang.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = { onRegenerateMetadata(state.url) },
+              enabled = hasUrl && !jobRunning,
+              modifier = Modifier.testTag("metadata_only_button"),
+            ) {
+              Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+              Text("  Buat metadata saja")
+            }
+            OutlinedButton(
+              onClick = { onResendMetadata(state.url) },
+              enabled = hasUrl && !jobRunning,
+              modifier = Modifier.testTag("resend_metadata_home_button"),
+            ) {
+              Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+              Text("  Ambil ulang dari Termux")
+            }
+          }
+          if (!hasUrl) {
+            Text(
+              text = "Tempel tautan YouTube dulu supaya dua tombol ini bisa dipakai.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          } else if (jobRunning) {
+            Text(
+              text = "Tunggu job yang sedang berjalan selesai dulu.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
         }
       }
 

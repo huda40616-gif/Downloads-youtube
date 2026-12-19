@@ -17,12 +17,12 @@ data class TermuxBackendScript(
  * sungguhan, skrip bash bisa dibaca apa adanya, dan tidak ada tanda dolar yang
  * harus di-escape manual.
  *
- * Kontraknya: lima berkas, versi [SCRIPTS_VERSION], dan setiap berkas memuat
+ * Kontraknya: enam berkas, versi [SCRIPTS_VERSION], dan setiap berkas memuat
  * penanda [VERSION_MARKER]. Penanda itulah yang membuat deploy bisa menolak
  * menimpa skrip tablet yang lebih baru.
  */
 object TermuxScripts {
-  const val SCRIPTS_VERSION = "2.0.0"
+  const val SCRIPTS_VERSION = "2.1.0"
   const val VERSION_MARKER = "TT_SCRIPTS_VERSION"
   const val ASSETS_DIR = "scripts"
 
@@ -55,6 +55,11 @@ object TermuxScripts {
         summary = "Subtitle ASS yang mengikuti resolusi video sebenarnya, tiga gaya, dan batas dua baris yang ditegakkan.",
       ),
       ScriptDescriptor(
+        fileName = "make_metadata.py",
+        language = "Python",
+        summary = "Tiga judul Indonesia, deskripsi siap salin, dan hashtag dari cuplikan subtitle yang sudah jadi. Hanya teks; tidak ada yang diunggah.",
+      ),
+      ScriptDescriptor(
         fileName = "tt_status.py",
         language = "Python",
         summary = "Menulis status job dan mengirim broadcast progress supaya aplikasi tahu tahap, batch, dan hasil akhirnya.",
@@ -63,7 +68,7 @@ object TermuxScripts {
 
   /**
    * Penanda versi bisa ditulis dengan beberapa gaya yang wajar, misalnya
-   * TT_SCRIPTS_VERSION="2.0.0" di bash atau TT_SCRIPTS_VERSION = "2.0.0" di
+   * TT_SCRIPTS_VERSION="2.1.0" di bash atau TT_SCRIPTS_VERSION = "2.1.0" di
    * Python. Polanya sengaja longgar di bagian tengah, tetapi tetap menuntut
    * nomor versi tiga bagian di baris yang sama.
    */

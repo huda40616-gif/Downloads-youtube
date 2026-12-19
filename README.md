@@ -2,7 +2,7 @@
 
 TermuxTube mengubah film Arab dari YouTube menjadi film dengan subtitle Bahasa
 Indonesia, seluruhnya di tablet Android. Aplikasinya sendiri tidak mengunduh
-atau menerjemahkan apa pun: ia mengatur lima skrip yang jalan di Termux, lalu
+atau menerjemahkan apa pun: ia mengatur enam skrip yang jalan di Termux, lalu
 menampilkan kabar yang dikirim skrip itu kembali.
 
 Hasil bawaannya softsub MKV, karena itu selesai dalam hitungan detik setelah
@@ -46,7 +46,7 @@ aplikasi Termux:API kalau ingin notifikasi Termux. Setelah itu:
    yt-dlp. `termux-am` itu wajib: lewat perintah `am` itulah skrip mengirim
    kabar progress ke aplikasi. Tidak ada SDK AI yang dipasang, karena skrip
    terjemahannya hanya memakai Python bawaan.
-4. Tekan **Sebarkan Skrip**. Lima skrip dari aplikasi masuk ke `~/bin/` dan
+4. Tekan **Sebarkan Skrip**. Enam skrip dari aplikasi masuk ke `~/bin/` dan
    font Montserrat masuk ke `~/fonts/`. Termux memeriksa versi yang sudah ada
    lebih dulu, jadi skrip tablet yang lebih baru tidak akan ditimpa, dan
    berkas lama selalu dicadangkan ke `~/bin/backup-<stempel-waktu>/`.
@@ -74,6 +74,35 @@ dari berapa, dan persennya kalau skrip memang mengirim persen. Sebelum kabar
 pertama datang, kartu itu bilang menunggu; ia tidak mengarang angka. Riwayat
 di tab Output hanya menulis selesai atau gagal setelah Termux sendiri yang
 mengabarkannya.
+
+## Metadata: judul, deskripsi, dan hashtag
+
+Sesudah subtitle Indonesia selesai, langkah pilihan ini membuat tiga judul
+Indonesia yang berbeda sudut, deskripsi siap salin, dan hashtag yang relevan.
+Hasilnya teks, bukan unggahan: aplikasi ini tidak punya OAuth YouTube, token
+bot, atau kredensial unggahan, dan mengunggah tetap keputusan serta tindakanmu
+sendiri.
+
+Bahannya cuplikan subtitle Indonesia yang sudah jadi, awal, tengah, dan akhir,
+paling banyak 9.000 karakter teks dialog. Film dua jam tidak dikirim utuh
+hanya untuk tiga judul. Promptnya melarang mengarang tokoh atau kejadian di
+luar cuplikan itu dan melarang clickbait yang menjanjikan adegan yang tidak
+ada, lalu jawabannya diperiksa lagi di tablet: judul dipotong di bawah 70
+karakter di batas kata, URL karangan model dibuang dan URL asli ditempelkan
+sebagai kredit sumber, hashtag dinormalkan paling banyak delapan. `#shorts`
+hanya muncul kalau berkasnya memang potret dan durasinya tidak lebih dari 180
+detik menurut ffprobe, atau menurut info job kalau videonya tidak ada; model
+tidak bisa menempelkannya sendiri.
+
+Metadatanya tersimpan di samping hasil sebagai `<nama hasil>.metadata.json`
+dan `<nama hasil>.metadata.txt`, dengan salinan JSON di folder job. Karena itu
+metadata bisa dibuat ulang dari subtitle yang sudah ada tanpa mengunduh atau
+menerjemahkan apa pun lagi, dan bisa dikirim ulang ke aplikasi tanpa memanggil
+API, bahkan sesudah Downloads dibersihkan. Kalau langkah ini gagal di tengah
+job biasa, misalnya kuota AI habis, film yang sudah selesai tetap selesai;
+yang datang ke aplikasi adalah sebab kegagalan metadatanya, bukan job yang
+ikut gagal. Mode yang tidak menghasilkan subtitle Indonesia melewati langkah
+ini dengan catatan di log.
 
 ## Batas yang perlu kamu tahu
 
@@ -105,6 +134,11 @@ mengabarkannya.
 - **Hardsub berat.** Encode ulang film panjang di tablet memakan waktu lama,
   membuat tablet panas, dan butuh ruang kosong beberapa kali ukuran sumber.
   Pakai softsub kecuali kamu memang butuh subtitle yang menempel di gambar.
+- **Metadata mengikuti cuplikannya.** Tiga judul dan ringkasannya ditulis dari
+  awal, tengah, dan akhir subtitle, jadi tokoh sampingan atau belokan cerita di
+  luar cuplikan itu bisa terlewat, dan auto-caption yang salah dengar bisa ikut
+  mewarnainya. Baca dulu sebelum dipakai; itu memang alasan hasilnya teks yang
+  bisa kamu sunting.
 - **Belum semua terbukti di tablet.** CI menjalankan tes Python dan tes Kotlin
   lalu membangun APK debug, tetapi itu bukan bukti bahwa satu film selesai
   dari awal sampai bisa ditonton. Bukti itu hanya datang dari tabletmu.

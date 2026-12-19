@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.model.AiProvider
 import com.example.model.AutomationRequest
 import com.example.model.DEFAULT_SUBTITLE_FONT
 import com.example.model.DEFAULT_TRANSCRIPT_LANG
@@ -143,21 +144,32 @@ object TermuxRunner {
     settings: UserSettings,
     appPackage: String,
   ): List<String> =
-    listOf(
-      request.url.trim(),
-      "--mode", request.mode.code.toString(),
-      "--provider", request.provider.id,
-      "--model", request.model.trim(),
-      "--fallback-model", request.fallbackModel.trim(),
-      "--lang", request.subLang.trim().ifEmpty { DEFAULT_TRANSCRIPT_LANG },
-      "--style", request.subtitleStyle.id,
-      "--batch-size", settings.batchSize.coerceIn(10, 200).toString(),
-      "--font", settings.subtitleFont.trim().ifEmpty { DEFAULT_SUBTITLE_FONT },
-      "--output", request.outputMode.id,
-      "--max-height", safeMaxHeight(request.maxHeight).toString(),
-      "--app-package", appPackage,
-      "--job-id", request.jobId,
-    )
+    buildList {
+      addAll(
+        listOf(
+          request.url.trim(),
+          "--mode", request.mode.code.toString(),
+          "--provider", request.provider.id,
+          "--model", request.model.trim(),
+          "--fallback-model", request.fallbackModel.trim(),
+          "--lang", request.subLang.trim().ifEmpty { DEFAULT_TRANSCRIPT_LANG },
+          "--style", request.subtitleStyle.id,
+          "--batch-size", settings.batchSize.coerceIn(10, 200).toString(),
+          "--font", settings.subtitleFont.trim().ifEmpty { DEFAULT_SUBTITLE_FONT },
+          "--output", request.outputMode.id,
+          "--max-height", safeMaxHeight(request.maxHeight).toString(),
+          "--app-package", appPackage,
+          "--job-id", request.jobId,
+        )
+      )
+      // Hanya mode yang menghasilkan subtitle Indonesia yang boleh memintanya.
+      // Pemanggil sudah menyaring, tetapi saringan kedua di sini murah dan
+      // membuat pratinjau perintah tidak pernah menjanjikan langkah yang
+      // akan dilewati skripnya.
+      if (request.wantMetadata && request.mode.producesIndonesianSubtitles) {
+        add("--metadata")
+      }
+    }
 
   fun buildAutomationCommandPreview(
     request: AutomationRequest,
@@ -192,6 +204,96 @@ object TermuxRunner {
           "dari skripnya, jadi status di bawah ini datang dari Termux, bukan tebakan aplikasi.",
       commandPreview = preview,
       pendingResultJobId = request.jobId,
+    )
+  }
+
+  /**
+   * Perintah metadata yang berdiri sendiri.
+   *
+   * `--metadata-only` membuat ulang teksnya dari subtitle Indonesia yang
+   * sudah ada di folder job: satu panggilan AI, tanpa unduhan dan tanpa
+   * terjemahan ulang. `--resend-metadata` bahkan tidak menyentuh API; ia
+   * mengirim ulang metadata.json yang sudah tersimpan, untuk keadaan ketika
+   * broadcastnya hilang karena aplikasi sedang ditutup.
+   *
+   * Sengaja tidak ada --mode di sini. Pekerjaan ini tidak punya mode unduhan,
+   * dan skripnya menolak mengarang satu.
+   */
+  internal fun metadataArguments(
+    url: String,
+    jobId: String,
+    appPackage: String,
+    resendOnly: Boolean,
+    provider: AiProvider = AiProvider.GEMINI,
+    model: String = "",
+    fallbackModel: String = "",
+  ): List<String> =
+    buildList {
+      add(url.trim())
+      add(if (resendOnly) "--resend-metadata" else "--metadata-only")
+      if (!resendOnly) {
+        // Kirim ulang tidak membawa provider atau model sama sekali, karena
+        // memang tidak ada API yang dipanggil di jalur itu.
+        addAll(listOf("--provider", provider.id))
+        if (model.isNotBlank()) addAll(listOf("--model", model.trim()))
+        if (fallbackModel.isNotBlank()) addAll(listOf("--fallback-model", fallbackModel.trim()))
+      }
+      addAll(listOf("--app-package", appPackage, "--job-id", jobId))
+    }
+
+  private fun metadataCommandPreview(arguments: List<String>): String =
+    buildString {
+      append("~/bin/termux-url-opener")
+      arguments.forEachIndexed { index, arg ->
+        append(' ')
+        if (index == 0 || arg.contains(' ')) append('"').append(arg).append('"') else append(arg)
+      }
+    }
+
+  fun runMetadataOnly(
+    context: Context,
+    url: String,
+    jobId: String,
+    provider: AiProvider,
+    model: String,
+    fallbackModel: String,
+    runInBackground: Boolean,
+  ): TermuxLaunchResult {
+    val arguments =
+      metadataArguments(url, jobId, context.packageName, resendOnly = false, provider, model, fallbackModel)
+    return dispatchRunCommand(
+      context = context,
+      commandPath = TERMUX_OPENER,
+      arguments = arguments.toTypedArray(),
+      runInBackground = runInBackground,
+      successTitle = "Membuat Judul dan Deskripsi",
+      successMessage =
+        "Termux membuat metadatanya dari subtitle Indonesia yang sudah ada. " +
+          "Filmnya tidak diunduh lagi dan subtitlenya tidak diterjemahkan ulang; " +
+          "yang dipakai hanya satu panggilan AI.",
+      commandPreview = metadataCommandPreview(arguments),
+      pendingResultJobId = jobId,
+    )
+  }
+
+  fun runResendMetadata(
+    context: Context,
+    url: String,
+    jobId: String,
+    runInBackground: Boolean,
+  ): TermuxLaunchResult {
+    val arguments = metadataArguments(url, jobId, context.packageName, resendOnly = true)
+    return dispatchRunCommand(
+      context = context,
+      commandPath = TERMUX_OPENER,
+      arguments = arguments.toTypedArray(),
+      runInBackground = runInBackground,
+      successTitle = "Mengambil Ulang Metadata",
+      successMessage =
+        "Termux mengirim ulang metadata yang sudah tersimpan untuk video ini. " +
+          "Tidak ada API yang dipanggil, jadi ini tidak memakai kuota AI.",
+      commandPreview = metadataCommandPreview(arguments),
+      pendingResultJobId = jobId,
     )
   }
 
@@ -246,7 +348,7 @@ object TermuxRunner {
           fi
         done
         echo "Skrip di ~/bin/:"
-        for f in termux-url-opener tt_subtitles.py translate_ai.py srt_to_ass.py tt_status.py; do
+        for f in termux-url-opener tt_subtitles.py translate_ai.py srt_to_ass.py make_metadata.py tt_status.py; do
           if [ -x "§HOME/bin/§f" ]; then
             version="§(grep -a -m1 -o 'TT_SCRIPTS_VERSION[^0-9]*[0-9][0-9.]*' "§HOME/bin/§f" 2>/dev/null | sed 's/.*TT_SCRIPTS_VERSION[^0-9]*//' | sed 's/\.§//')"
             echo "  [OK] ~/bin/§f versi §version"
@@ -285,7 +387,7 @@ object TermuxRunner {
   }
 
   /**
-   * Sebarkan lima skrip dari assets dan font Montserrat bawaan aplikasi.
+   * Sebarkan enam skrip dari assets dan font Montserrat bawaan aplikasi.
    *
    * Pemeriksaan versinya dilakukan di tablet sebelum satu berkas pun diubah:
    * kalau ada skrip tablet yang lebih baru daripada skrip aplikasi, seluruh
@@ -294,7 +396,7 @@ object TermuxRunner {
    *
    * Muatan dikompresi gzip sebelum Base64. Selain lebih kecil, ini menjaga
    * satu argumen perintah tetap jauh di bawah batas ukuran argumen proses,
-   * yang gampang terlampaui kalau lima skrip dan satu font dikirim mentah.
+   * yang gampang terlampaui kalau enam skrip dan satu font dikirim mentah.
    */
   fun deployAllScripts(context: Context): TermuxLaunchResult {
     val scripts =
@@ -464,7 +566,7 @@ object TermuxRunner {
         pause_end
         exit 1
       fi
-      echo "Selesai. Lima skrip versi §TT_NEW_VERSION dan font Montserrat sudah di tempatnya."
+      echo "Selesai. Enam skrip versi §TT_NEW_VERSION dan font Montserrat sudah di tempatnya."
       pause_end
       """
     )

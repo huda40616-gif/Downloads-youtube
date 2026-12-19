@@ -152,16 +152,22 @@ class StatusTest(unittest.TestCase):
             data = json.load(open(done, encoding="utf-8"))
         self.assertEqual(data["video_id"], "abc123")
         self.assertEqual(data["outputs"], ["/dl/film.mkv"])
-        self.assertEqual(data["scripts_version"], "2.0.0")
+        self.assertEqual(data["scripts_version"], "2.1.0")
 
     def test_script_version_markers_are_present_verbatim(self):
         scripts = os.path.join(os.path.dirname(os.path.abspath(tt_status.__file__)))
         opener = open(os.path.join(scripts, "termux-url-opener"), encoding="utf-8").read()
-        self.assertIn('TT_SCRIPTS_VERSION="2.0.0"', opener)
-        self.assertEqual(tt_status.TT_SCRIPTS_VERSION, "2.0.0")
-        self.assertIsNotNone(re.search(r'^TT_SCRIPTS_VERSION = "2\.0\.0"$',
-                                       open(tt_status.__file__, encoding="utf-8").read(),
-                                       re.M))
+        self.assertIn('TT_SCRIPTS_VERSION="2.1.0"', opener)
+        self.assertEqual(tt_status.TT_SCRIPTS_VERSION, "2.1.0")
+        # Semua skrip Python membawa penanda yang sama persis: aplikasi
+        # membacanya sebelum menimpa apa pun di tablet, dan satu skrip yang
+        # tertinggal berarti satu skrip yang bisa ditimpa versi lebih tua.
+        for name in ("tt_status.py", "tt_subtitles.py", "translate_ai.py",
+                     "srt_to_ass.py", "make_metadata.py"):
+            self.assertIsNotNone(
+                re.search(r'^TT_SCRIPTS_VERSION = "2\.1\.0"$',
+                          open(os.path.join(scripts, name), encoding="utf-8").read(),
+                          re.M), name)
 
 
 if __name__ == "__main__":
