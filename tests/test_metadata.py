@@ -456,7 +456,7 @@ class OpenerTest(unittest.TestCase):
         _, self.am_record = fake_am(self.bin)
         self.job = os.path.join(self.home, ".yt_automation_tmp", VIDEO_ID)
         os.makedirs(self.job)
-        self.out = os.path.join(self.home, "downloads")
+        self.out = os.path.join(self.home, "downloads", f"Film Contoh [{VIDEO_ID}]")  # satu folder per video
 
     def seed_subtitles(self, info=None):
         tt.write_srt(os.path.join(self.job, "cleaned.srt"), cues(20, "أنا أنتظرك."))

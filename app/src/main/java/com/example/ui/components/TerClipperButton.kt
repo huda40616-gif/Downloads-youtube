@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -81,4 +82,30 @@ fun TerClipperButton(result: TerClipperResult, modifier: Modifier = Modifier) {
       )
     }
   }
+}
+
+/**
+ * Pemindahan ke kartu SD yang manual, atas keputusan pengguna.
+ *
+ * TermuxTube tidak pernah memindahkan hasil sendiri. Tombol ini hanya alat
+ * bantu: skrip memeriksa SD, menyalin foldernya utuh dengan persen nyata,
+ * membuktikan ukuran tiap berkas, baru menghapus aslinya.
+ */
+@Composable
+fun MoveToSdButton(result: TerClipperResult, onMove: () -> Unit) {
+  if (result.videoPath.contains("/storage/external-")) {
+    Text("Folder ini sudah ada di kartu SD.", style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant)
+    return
+  }
+  OutlinedButton(onClick = onMove, modifier = Modifier.fillMaxWidth().height(48.dp)
+      .testTag("move_to_sd_button"), shape = RoundedCornerShape(12.dp)) {
+    Text("Pindahkan ke kartu SD", style = MaterialTheme.typography.labelLarge)
+  }
+  Text("Tidak otomatis: hanya jalan kalau kamu menekan tombol ini. Foldernya disalin " +
+      "utuh ke TermuxTube di kartu SD, ukurannya dibuktikan dulu, baru aslinya di " +
+      "Downloads dihapus. Kalau SD tidak tersedia, alasannya ditampilkan dan tidak " +
+      "ada yang dipindahkan.",
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

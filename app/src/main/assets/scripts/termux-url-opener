@@ -47,6 +47,16 @@ NO_CONDENSE=0
 TMP_DIR="$HOME/.yt_automation_tmp"
 FONTS_DIR="$HOME/fonts"
 OUT_DIR=""
+OUT_ROOT=""
+OUTPUT_SOURCES=()
+OUTPUT_NAMES=()
+STORAGE="downloads"
+MOVE_TO_SD=""
+MOVE_TITLE=""
+STORAGE_KIND=""
+STORAGE_FSTYPE=""
+STORAGE_MESSAGE=""
+STORAGE_FALLBACK=0
 JOB_DIR=""
 STATUS_FILE=""
 VIDEO_ID=""
@@ -164,6 +174,8 @@ Pakai: termux-url-opener [URL] [pilihan]
   --batch-size N            --font NAMA
   --output softsub|hardsub  --max-height 720|1080
   --app-package PAKET       --job-id ID
+  --move-to-sd FOLDER       pindahkan satu folder hasil yang sudah selesai
+                            ke kartu SD; hanya atas permintaan pengguna
   --keep-tmp                --adopt-legacy DIR
   --no-condense             --help
   --metadata                sesudah subtitle Indonesia selesai, buat juga
@@ -203,6 +215,9 @@ while [ "$#" -gt 0 ]; do
     --app-package) APP_PACKAGE="${2:-$APP_PACKAGE}"; shift 2 ;;
     --job-id) JOB_ID="${2:-}"; shift 2 ;;
     --adopt-legacy) ADOPT_LEGACY="${2:-}"; shift 2 ;;
+    --storage) shift 2 ;;  # lama; hasil kini selalu selesai di Downloads
+    --move-to-sd) MOVE_TO_SD="${2:-}"; shift 2 ;;
+    --result-title) MOVE_TITLE="${2:-}"; shift 2 ;;
     --keep-tmp) KEEP_TMP=1; shift ;;
     --metadata) WANT_METADATA=1; shift ;;
     --metadata-only) METADATA_ONLY=1; shift ;;
@@ -221,6 +236,14 @@ case "$SUB_STYLE" in cinematic|outline|box) ;; *) die "Gaya subtitle tidak diken
 case "$OUTPUT_KIND" in softsub|hardsub) ;; *) die "Hasil tidak dikenal: $OUTPUT_KIND (softsub atau hardsub)" ;; esac
 case "$MAX_HEIGHT" in 720|1080) ;; *) die "Batas tinggi harus 720 atau 1080, bukan $MAX_HEIGHT" ;; esac
 case "$BATCH_SIZE" in ''|*[!0-9]*) die "Ukuran batch harus angka: $BATCH_SIZE" ;; esac
+
+if [ -n "$MOVE_TO_SD" ]; then
+  python3 "$SCRIPT_DIR/tt_status.py" --move-to-sd "$MOVE_TO_SD" \
+    --app-package "$APP_PACKAGE" --job-id "$JOB_ID" --result-title "$MOVE_TITLE"
+  code=$?
+  FINISHED=1
+  exit "$code"
+fi
 
 if [ -z "$URL" ]; then
   [ -t 0 ] || die "Tidak ada URL yang diberikan."
@@ -305,18 +328,20 @@ check_prerequisites() {
 }
 
 prepare_folders() {
+  # Folder kerja sengaja tetap di memori internal.  Checkpoint terjemahan,
+  # berkas sebagian yt-dlp, dan rename atomik butuh filesystem POSIX yang
+  # cepat; SD exFAT/FAT32 tidak menjanjikan itu, dan FAT32 bahkan menolak
+  # sumber di atas 4 GB.  Yang pindah ke SD adalah hasil akhirnya, dan
+  # pembersih aplikasi tetap bisa menghapus folder job yang sudah selesai.
   mkdir -p "$TMP_DIR" "$FONTS_DIR"
-  if [ -d "$HOME/storage/downloads" ]; then
-    OUT_DIR="$HOME/storage/downloads"
-  elif [ -d "$HOME/storage" ]; then
-    OUT_DIR="$HOME/storage/downloads"; mkdir -p "$OUT_DIR"
-  else
-    OUT_DIR="$HOME/downloads"; mkdir -p "$OUT_DIR"
-    log "Penyimpanan bersama belum disiapkan (termux-setup-storage), jadi hasil disimpan di $OUT_DIR."
-  fi
+  # Hasil selalu selesai di Downloads dulu, atas keputusan pengguna: ia
+  # memindahkannya ke kartu SD sendiri lewat tombol sesudah selesai.  Jadi
+  # SD yang tidak ada tidak pernah menggagalkan unduhan.
+  STORAGE_KIND="downloads"; STORAGE_FALLBACK=0
+  OUT_DIR="$HOME/storage/downloads"; [ -d "$HOME/storage" ] || OUT_DIR="$HOME/downloads"
+  mkdir -p "$OUT_DIR"
+  OUT_ROOT="$OUT_DIR"
   if [ -f "$HOME/cookies.txt" ]; then
-    # Opsional, dan hanya kalau pengguna menaruhnya sendiri.  Berguna saat
-    # YouTube membatasi laju atau video dibatasi usia.  Jangan dibagikan.
     COOKIES_ARGS=(--cookies "$HOME/cookies.txt")
     log "Memakai ~/cookies.txt yang kamu taruh sendiri."
   fi
@@ -449,6 +474,12 @@ PY
   SAFE_TITLE="$(cat "$JOB_DIR/title.txt")"
   # ID ikut di nama: dua film berjudul sama tidak boleh saling menimpa.
   BASE_NAME="$SAFE_TITLE [$VIDEO_ID]"
+  # Satu folder per video, bukan rata.  Nama judulnya sudah dibersihkan dari
+  # karakter terlarang exFAT/FAT32, dibatasi 80 karakter, dan tidak berakhir
+  # titik atau spasi; ID videonya mencegah folder bentrok.  TerClipper dan
+  # TerUpload membaca kontrak folder yang sama ini.
+  OUT_DIR="$OUT_ROOT/$BASE_NAME"
+  mkdir -p "$OUT_DIR" || die "Tidak bisa membuat folder hasil $OUT_DIR."
   read_info_dims
 }
 
@@ -714,7 +745,8 @@ download_video() {
     return 0
   fi
   stage download "Mengunduh video" "Maksimal ${MAX_HEIGHT}p"
-  check_space "$JOB_DIR" "$(estimated_video_mb)" "mengunduh video ${MAX_HEIGHT}p"
+  local est; est="$(estimated_video_mb)"
+  check_space "$JOB_DIR" "$est" "mengunduh video ${MAX_HEIGHT}p"
   local info_args=()
   [ -s "$JOB_DIR/info.json" ] || info_args=(--write-info-json)
   run_ytdlp download "Mengunduh video" yt-dlp \
@@ -765,8 +797,20 @@ escape_ffmpeg_path() {
   printf '%s' "$1" | sed "s/\\\\/\\\\\\\\/g; s/:/\\\\:/g; s/'/\\\\'/g"
 }
 
+copy_one() {  # $1 sumber $2 nama
+  local label="Menyimpan hasil"
+  [ "$STORAGE_KIND" = "sd" ] && label="Menyimpan ke kartu SD"
+  stage save "$label" "$2"
+  python3 "$SCRIPT_DIR/tt_status.py" --copy-file "$1" "$OUT_DIR/$2" \
+      --fstype "$STORAGE_FSTYPE" --app-package "$APP_PACKAGE" \
+      --job-id "${JOB_ID:-$VIDEO_ID}" --status-file "$STATUS_FILE" \
+      --stage save --label "$label" 2>&1
+}
+
 copy_output() {  # $1 sumber, $2 nama di folder hasil
-  cp "$1" "$OUT_DIR/$2" || die "Tidak bisa menulis $OUT_DIR/$2."
+  local err
+  err="$(copy_one "$1" "$2")" || die "${err:-Tidak bisa menulis $OUT_DIR/$2.} Folder kerja $JOB_DIR tetap utuh."
+  OUTPUT_SOURCES+=("$1"); OUTPUT_NAMES+=("$2")
   OUTPUTS+=("$OUT_DIR/$2")
 }
 
@@ -800,8 +844,8 @@ make_softsub() {
     -disposition:s:0 default -disposition:s:1 0 \
     "${attach[@]}" -progress pipe:1 -nostats "$tmp"
   [ -s "$tmp" ] || die "Penggabungan MKV gagal. Video dan subtitle-nya aman di folder job, jadi percobaan berikutnya hanya mengulang langkah ini."
-  mv "$tmp" "$OUT_DIR/$BASE_NAME.mkv" || die "Tidak bisa menulis $OUT_DIR/$BASE_NAME.mkv."
-  OUTPUTS+=("$OUT_DIR/$BASE_NAME.mkv")
+  copy_output "$tmp" "$BASE_NAME.mkv"
+  rm -f "$tmp"
 }
 
 make_hardsub() {
@@ -815,8 +859,8 @@ make_hardsub() {
     -c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 160k \
     -movflags +faststart -progress pipe:1 -nostats "$tmp"
   [ -s "$tmp" ] || die "Encode hardsub gagal. Video dan subtitle-nya aman di folder job."
-  mv "$tmp" "$OUT_DIR/$BASE_NAME.hardsub.mp4" || die "Tidak bisa menulis hardsub ke $OUT_DIR."
-  OUTPUTS+=("$OUT_DIR/$BASE_NAME.hardsub.mp4")
+  copy_output "$tmp" "$BASE_NAME.hardsub.mp4"
+  rm -f "$tmp"
 }
 
 # ------------------------------------------------------------------------------
@@ -902,6 +946,7 @@ run_standalone_metadata() {
 
 finish() {
   local summary="$1"
+  summary="$summary Foldernya: $OUT_DIR. Tombol Pindahkan ke kartu SD ada di aplikasi kalau kamu mau memindahkannya."
   # Folder job tidak dibersihkan dari sini, bahkan tanpa --keep-tmp.  done.json
   # di bawah adalah kontraknya: pembersih aplikasi hanya menghapus job yang
   # punya penanda itu, dan sementara belum dihapus, meminta hardsub sesudah

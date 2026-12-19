@@ -104,6 +104,35 @@ yang datang ke aplikasi adalah sebab kegagalan metadatanya, bukan job yang
 ikut gagal. Mode yang tidak menghasilkan subtitle Indonesia melewati langkah
 ini dengan catatan di log.
 
+## Folder per video dan pindah manual ke kartu SD (v2.2.0)
+
+Atas keputusan pengguna, **pemindahan ke kartu SD bersifat manual lewat
+tombol**. TermuxTube tidak memindahkan hasil sendiri sesudah pekerjaan
+selesai, dan unduhan tidak pernah digagalkan hanya karena SD tidak ada.
+
+Hasil baru selesai di Downloads dalam satu folder per video,
+`Downloads/<judul> [<id video>]/`, berisi video, subtitle ASS, SRT Indonesia,
+SRT asli bila ada, dan metadatanya. Sampul belum diproduksi skrip ini, jadi
+belum ada berkas sampulnya. Judul dibersihkan dari karakter terlarang
+exFAT/FAT32, dibatasi 80 karakter, dan tidak berakhir titik atau spasi;
+judul Arab atau Indonesia yang sah tetap dipertahankan. Folder yang sama
+dipakai TerClipper dan TerUpload, dan bentuk ini membuat pemindahan manual
+gampang karena tidak ada SRT yang tertinggal.
+
+Tombol **Pindahkan ke kartu SD** ada pada kartu hasil yang selesai dan di
+riwayat. Sekali saja di Termux, jalankan `termux-setup-storage` dan beri izin
+penyimpanan supaya SD terlihat sebagai `~/storage/external-1`. Tombol itu
+memeriksa SD ada dan benar-benar bisa ditulis, ruang bebasnya, dan batas 4 GB
+FAT32, lalu menyalin foldernya utuh ke
+`~/storage/external-1/TermuxTube/<judul> [<id>]/` dengan persen nyata dari
+byte yang tertulis. Aslinya di Downloads baru dihapus sesudah ukuran tiap
+berkas di SD terbukti cocok; kegagalan di tengah meninggalkan asli utuh dan
+membuang salinan sebagian. Kalau SD tidak tersedia, sebabnya dan langkah
+`termux-setup-storage` ditampilkan tanpa memindahkan apa pun. Sesudah pindah,
+path yang disimpan aplikasi diperbarui, jadi tombol Buka di TerClipper tetap
+menunjuk berkas yang benar. Hasil lama tidak dipindahkan atau dihapus
+otomatis, dan folder kerja sementara tetap di memori internal.
+
 ## Buka di TerClipper (v2.2.0)
 
 Sesudah satu job selesai dan skripnya mengabarkan path video serta subtitle

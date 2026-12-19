@@ -345,6 +345,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 onToggleSafeGuides = viewModel::toggleSafeAreaGuides,
                 onToggleBackground = viewModel::toggleRunInBackground,
                 onToggleMetadata = viewModel::toggleWantMetadata,
+                onMoveToSd = viewModel::moveResultToSd,
                 onSelectMetadataTitle = viewModel::selectMetadataTitle,
                 onRegenerateMetadata = viewModel::regenerateMetadata,
                 onResendMetadata = viewModel::resendMetadata,
@@ -401,6 +402,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                   }
                 },
                 onCleanTempFolder = viewModel::cleanTempFolder,
+                onMoveToSd = viewModel::moveResultToSd,
                 onDeployScripts = viewModel::deployBackendScripts,
                 onRerunJob = { record ->
                   viewModel.rerunJob(record)

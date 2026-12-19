@@ -246,6 +246,16 @@ enum class OutputMode(
   ),
 }
 
+/** Lokasi hasil akhir. Kartu SD pilihan bawaannya, atas permintaan pengguna. */
+enum class OutputLocation(val id: String, val displayName: String) {
+  SD_CARD("sd", "Kartu SD"),
+  DOWNLOADS("downloads", "Downloads");
+
+  companion object {
+    fun fromId(id: String?): OutputLocation = entries.find { it.id == id } ?: SD_CARD
+  }
+}
+
 /** Kualitas video yang boleh diminta ke skrip (--max-height). */
 val VideoQualityOptions = listOf(720, 1080)
 
@@ -332,6 +342,7 @@ data class UserSettings(
    * sekali pengguna mengubahnya, pilihan tersimpan itulah yang dipakai.
    */
   val wantMetadata: Boolean = true,
+  val outputLocation: OutputLocation = OutputLocation.SD_CARD,
 )
 
 /** Satu permintaan job yang utuh, supaya tanda tangan fungsi tidak membengkak. */
@@ -348,6 +359,7 @@ data class AutomationRequest(
   val maxHeight: Int,
   /** Kirim --metadata ke opener. Sudah disaring per mode oleh pemanggil. */
   val wantMetadata: Boolean = false,
+  val outputLocation: OutputLocation = OutputLocation.SD_CARD,
 )
 
 sealed class TermuxLaunchResult {

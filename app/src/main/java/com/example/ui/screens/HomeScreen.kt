@@ -127,6 +127,7 @@ fun HomeScreen(
   onToggleSafeGuides: () -> Unit,
   onToggleBackground: (Boolean) -> Unit,
   onToggleMetadata: (Boolean) -> Unit,
+  onMoveToSd: (String, com.example.termux.TerClipperResult) -> Unit = { _, _ -> },
   onSelectMetadataTitle: (Int) -> Unit,
   onRegenerateMetadata: (String) -> Unit,
   onResendMetadata: (String) -> Unit,
@@ -241,7 +242,7 @@ fun HomeScreen(
       item {
         val activeJob = state.activeJob
         if (activeJob != null) {
-          JobProgressCard(job = activeJob, onDismiss = onDismissActiveJob)
+          JobProgressCard(job = activeJob, onDismiss = onDismissActiveJob, onMoveToSd = onMoveToSd)
         }
       }
 
@@ -945,6 +946,21 @@ fun HomeScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
+        }
+      }
+
+      item {
+        StudioCard {
+          Text("Hasil dan kartu SD", style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface)
+          Text("Hasil selesai di Downloads, satu folder sendiri per video berisi video, " +
+              "subtitle ASS, SRT, dan metadatanya. TermuxTube tidak memindahkannya sendiri: " +
+              "sesudah selesai ada tombol Pindahkan ke kartu SD di kartu hasil dan riwayat, " +
+              "dan tombol itu hanya jalan kalau kamu menekannya. Sekali saja di Termux, " +
+              "jalankan termux-setup-storage lalu beri izin penyimpanan supaya kartu SD " +
+              "terlihat sebagai ~/storage/external-1.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
       }
 

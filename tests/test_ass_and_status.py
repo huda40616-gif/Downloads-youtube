@@ -184,5 +184,99 @@ class StatusTest(unittest.TestCase):
                           re.M), name)
 
 
+class StorageTest(unittest.TestCase):
+    def home(self, folder, sd=True):
+        home = os.path.join(folder, "home")
+        os.makedirs(os.path.join(home, "storage", "downloads"))
+        if sd:
+            os.makedirs(os.path.join(home, "storage", "external-1"))
+        return home
+
+    def test_sd_present_and_writable_is_chosen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = self.home(folder)
+            c = tt_status.choose_storage(home, "sd", mounts_text="")
+            self.assertEqual(c["kind"], "sd")
+            self.assertTrue(c["out_dir"].endswith(os.path.join("external-1", "TermuxTube")))
+            self.assertFalse(c["fallback"]); self.assertTrue(os.path.isdir(c["out_dir"]))
+            self.assertIn("kartu SD", c["message"])
+
+    def test_missing_sd_falls_back_loudly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = self.home(folder, sd=False)
+            c = tt_status.choose_storage(home, "sd", mounts_text="")
+            self.assertEqual(c["kind"], "downloads"); self.assertTrue(c["fallback"])
+            self.assertIn("tidak terdeteksi", c["message"])
+            self.assertIn("termux-setup-storage", c["message"])
+            self.assertIn("Downloads", c["message"])
+
+    def test_unwritable_sd_falls_back_with_steps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = self.home(folder)
+            sd = os.path.join(home, "storage", "external-1")
+            # Berkas biasa di tempat folder TermuxTube membuat probe gagal
+            # walaupun tes jalan sebagai root.
+            open(os.path.join(sd, "TermuxTube"), "w").close()
+            c = tt_status.choose_storage(home, "sd", mounts_text="")
+            self.assertTrue(c["fallback"]); self.assertIn("tidak bisa menulis", c["message"])
+
+    def test_downloads_preference_and_fat32_detection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = self.home(folder)
+            self.assertEqual(tt_status.choose_storage(home, "downloads", "")["kind"], "downloads")
+            mounts = f"/dev/block/vold {os.path.realpath(home)} vfat rw 0 0\n"
+            self.assertEqual(tt_status.choose_storage(home, "sd", mounts)["fstype"], "vfat")
+
+    def test_copy_reports_real_percent_and_refuses_fat32_over_4gb(self):
+        with tempfile.TemporaryDirectory() as folder:
+            src = os.path.join(folder, "a.bin"); open(src, "wb").write(b"x" * 300000)
+            seen = []
+            tt_status.copy_with_progress(src, os.path.join(folder, "sd", "a.bin"),
+                                         lambda p, d, s: seen.append(p))
+            self.assertEqual(seen[-1], 100)
+            self.assertEqual(open(os.path.join(folder, "sd", "a.bin"), "rb").read(),
+                             b"x" * 300000)
+            big = os.path.join(folder, "big.bin")
+            with open(big, "wb") as fh:
+                fh.truncate(tt_status.FAT32_LIMIT + 1)
+            with self.assertRaises(OSError) as ctx:
+                tt_status.copy_with_progress(big, os.path.join(folder, "sd", "big.bin"),
+                                             fstype="vfat")
+            self.assertIn("FAT32", str(ctx.exception))
+
+
+    def make_result(self, home):
+        src = os.path.join(home, "storage", "downloads", "Film [abc]")
+        os.makedirs(src, exist_ok=True)
+        for n, b in [("Film [abc].mkv", b"v"*300000), ("Film [abc].id.srt", b"s"*1000),
+                     ("Film [abc].id.ass", b"a"*1000), ("Film [abc].metadata.json", b"{}")]:
+            open(os.path.join(src, n), "wb").write(b)
+        return src
+
+    def test_manual_move_copies_whole_folder_then_removes_original(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = self.home(folder); src = self.make_result(home); seen = []
+            r = tt_status.move_folder_to_sd(home, src, lambda p,d,t,rel: seen.append(p), mounts_text="")
+            self.assertFalse(os.path.exists(src)); self.assertEqual(len(r["outputs"]), 4)
+            self.assertEqual(seen[-1], 100)
+            self.assertIn(os.path.join("external-1","TermuxTube","Film [abc]"), r["dest"])
+
+    def test_manual_move_without_sd_moves_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = self.home(folder, sd=False); src = self.make_result(home)
+            with self.assertRaises(OSError) as c:
+                tt_status.move_folder_to_sd(home, src, mounts_text="")
+            self.assertIn("termux-setup-storage", str(c.exception))
+            self.assertTrue(os.path.isfile(os.path.join(src, "Film [abc].mkv")))
+
+    def test_manual_move_failure_keeps_original(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = self.home(folder); src = self.make_result(home)
+            dest = os.path.join(home,"storage","external-1","TermuxTube","Film [abc]")
+            os.makedirs(dest); open(os.path.join(dest,"lama.txt"),"w").write("x")
+            with self.assertRaises(OSError):
+                tt_status.move_folder_to_sd(home, src, mounts_text="")
+            self.assertTrue(os.path.isfile(os.path.join(src, "Film [abc].mkv")))
+
 if __name__ == "__main__":
     unittest.main()

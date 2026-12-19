@@ -51,6 +51,7 @@ private const val WAITING_HINT_AFTER_MILLIS = 45_000L
 fun JobProgressCard(
   job: ActiveJobState,
   onDismiss: () -> Unit,
+  onMoveToSd: (String, com.example.termux.TerClipperResult) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   var nowMillis by remember(job.jobId) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -216,6 +217,7 @@ fun JobProgressCard(
       val clipResult = job.clipResult
       if (job.terminalStatus == JobStatus.DONE && clipResult != null) {
         TerClipperButton(result = clipResult)
+        MoveToSdButton(result = clipResult) { onMoveToSd(job.jobId, clipResult) }
       }
 
       val notice = job.notice
@@ -249,6 +251,8 @@ internal fun stageDisplayLabel(stage: String): String =
     "mux" -> "Menggabungkan softsub MKV"
     "encode" -> "Membakar hardsub"
     "metadata" -> "Membuat judul dan deskripsi"
+    "storage" -> "Memeriksa kartu SD"
+    "save" -> "Menyimpan hasil"
     "done" -> "Selesai"
     else -> "Termux sedang bekerja."
   }

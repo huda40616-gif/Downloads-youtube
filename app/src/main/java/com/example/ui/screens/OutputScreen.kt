@@ -66,6 +66,7 @@ import com.example.termux.TermuxScripts
 import com.example.termux.TerClipperLink
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TerClipperButton
+import com.example.ui.components.MoveToSdButton
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -83,6 +84,7 @@ fun OutputScreen(
   onRerunJob: (JobRecord) -> Unit,
   onClearHistory: () -> Unit,
   onCopyText: (String, String) -> Unit,
+  onMoveToSd: (String, com.example.termux.TerClipperResult) -> Unit = { _, _ -> },
   contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
   var showCleanDialog by remember { mutableStateOf(false) }
@@ -160,7 +162,7 @@ fun OutputScreen(
           )
 
           Text(
-            text = "Semua hasil akhir disimpan oleh termux-url-opener ke ~/storage/downloads:",
+            text = "Hasil baru mengikuti pilihanmu di Beranda: folder TermuxTube di kartu SD (~/storage/external-1/TermuxTube) atau Downloads. Kalau SD tidak tersedia, kabar jobnya menyebut itu dan hasilnya ada di Downloads. Hasil lama tidak dipindahkan.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -383,6 +385,7 @@ fun OutputScreen(
           JobHistoryCard(
             record = record,
             onRerun = { onRerunJob(record) },
+            onMoveToSd = onMoveToSd,
             onCopy = {
               onCopyText(record.commandPreview, "Perintah job disalin.")
             },
@@ -504,6 +507,7 @@ private fun JobHistoryCard(
   record: JobRecord,
   onRerun: () -> Unit,
   onCopy: () -> Unit,
+  onMoveToSd: (String, com.example.termux.TerClipperResult) -> Unit = { _, _ -> },
 ) {
   val formattedTime =
     remember(record.timestampMillis) {
@@ -604,6 +608,7 @@ private fun JobHistoryCard(
       TerClipperLink.fromStored(record.resultVideoPath, record.resultSubtitlePath, record.resultTitle)
     if (record.status == JobStatus.DONE && clipResult != null) {
       TerClipperButton(result = clipResult)
+      MoveToSdButton(result = clipResult) { onMoveToSd(record.id, clipResult) }
     } else if (record.status == JobStatus.DONE && record.modeCode == 6) {
       Text(
         text =

@@ -14,6 +14,7 @@ import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.JobRecord
 import com.example.model.JobStatus
 import com.example.model.ModelConfig
+import com.example.model.OutputLocation
 import com.example.model.OutputMode
 import com.example.model.UserSettings
 import com.example.termux.VideoMetadata
@@ -60,6 +61,7 @@ class SettingsRepository(private val context: Context) {
     val LAST_METADATA_JSON = stringPreferencesKey("last_metadata_json")
     val LAST_METADATA_FAILURE_JSON = stringPreferencesKey("last_metadata_failure_json")
     val SELECTED_TITLE_INDEX = intPreferencesKey("selected_title_index")
+    val OUTPUT_LOCATION = stringPreferencesKey("output_location")
   }
 
   val settingsFlow: Flow<UserSettings> =
@@ -79,6 +81,7 @@ class SettingsRepository(private val context: Context) {
         // Belum pernah dipilih berarti menyala; sesudah itu pilihan tersimpan
         // yang menang, termasuk kalau pengguna mematikannya.
         wantMetadata = prefs[Keys.WANT_METADATA] ?: true,
+        outputLocation = OutputLocation.fromId(prefs[Keys.OUTPUT_LOCATION]),
       )
     }
 
@@ -136,12 +139,17 @@ class SettingsRepository(private val context: Context) {
           it.isNotEmpty() && !ModelConfig.isRetiredModel(it)
         } ?: ModelConfig.GEMINI_FALLBACK_MODEL
       prefs[Keys.WANT_METADATA] = settings.wantMetadata
+      prefs[Keys.OUTPUT_LOCATION] = settings.outputLocation.id
     }
     return null
   }
 
   suspend fun setRunInBackground(enabled: Boolean) {
     context.termuxTubeDataStore.edit { prefs -> prefs[Keys.RUN_IN_BACKGROUND] = enabled }
+  }
+
+  suspend fun setOutputLocation(location: OutputLocation) {
+    context.termuxTubeDataStore.edit { prefs -> prefs[Keys.OUTPUT_LOCATION] = location.id }
   }
 
   suspend fun setWantMetadata(enabled: Boolean) {

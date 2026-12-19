@@ -171,6 +171,23 @@ object TermuxRunner {
       }
     }
 
+
+  fun runMoveToSd(context: Context, folder: String, jobId: String, title: String?,
+                  runInBackground: Boolean): TermuxLaunchResult {
+    val args = buildList {
+      addAll(listOf("--move-to-sd", folder, "--app-package", context.packageName,
+                    "--job-id", jobId))
+      title?.takeIf { it.isNotBlank() }?.let { addAll(listOf("--result-title", it)) }
+    }
+    return dispatchRunCommand(context = context, commandPath = TERMUX_OPENER,
+      arguments = args.toTypedArray(), runInBackground = runInBackground,
+      successTitle = "Memindahkan ke kartu SD",
+      successMessage = "Termux memeriksa kartu SD lalu menyalin folder hasilnya. " +
+        "Aslinya di Downloads baru dihapus sesudah salinannya terbukti utuh.",
+      commandPreview = "~/bin/termux-url-opener --move-to-sd \"$folder\"",
+      pendingResultJobId = jobId)
+  }
+
   fun buildAutomationCommandPreview(
     request: AutomationRequest,
     settings: UserSettings,
@@ -227,6 +244,7 @@ object TermuxRunner {
     provider: AiProvider = AiProvider.GEMINI,
     model: String = "",
     fallbackModel: String = "",
+    outputLocation: com.example.model.OutputLocation = com.example.model.OutputLocation.SD_CARD,
   ): List<String> =
     buildList {
       add(url.trim())
@@ -258,9 +276,10 @@ object TermuxRunner {
     model: String,
     fallbackModel: String,
     runInBackground: Boolean,
+    outputLocation: com.example.model.OutputLocation = com.example.model.OutputLocation.SD_CARD,
   ): TermuxLaunchResult {
     val arguments =
-      metadataArguments(url, jobId, context.packageName, resendOnly = false, provider, model, fallbackModel)
+      metadataArguments(url, jobId, context.packageName, resendOnly = false, provider, model, fallbackModel, outputLocation)
     return dispatchRunCommand(
       context = context,
       commandPath = TERMUX_OPENER,
@@ -281,8 +300,9 @@ object TermuxRunner {
     url: String,
     jobId: String,
     runInBackground: Boolean,
+    outputLocation: com.example.model.OutputLocation = com.example.model.OutputLocation.SD_CARD,
   ): TermuxLaunchResult {
-    val arguments = metadataArguments(url, jobId, context.packageName, resendOnly = true)
+    val arguments = metadataArguments(url, jobId, context.packageName, resendOnly = true, outputLocation = outputLocation)
     return dispatchRunCommand(
       context = context,
       commandPath = TERMUX_OPENER,

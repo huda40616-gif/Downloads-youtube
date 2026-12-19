@@ -19,6 +19,7 @@ import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.JobRecord
 import com.example.model.JobStatus
 import com.example.model.ModelConfig
+import com.example.model.OutputLocation
 import com.example.model.OutputMode
 import com.example.model.SubtitleStyle
 import com.example.model.TermuxLaunchResult
@@ -115,6 +116,7 @@ fun HomeUiState.toRequest(jobId: String, settings: UserSettings): AutomationRequ
     outputMode = selectedOutputMode,
     maxHeight = selectedMaxHeight,
     wantMetadata = settings.wantMetadata && selectedMode.producesIndonesianSubtitles,
+    outputLocation = settings.outputLocation,
   )
 }
 
@@ -320,6 +322,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repository.setRunInBackground(enabled) }
   }
 
+
+  /** Manual atas tekanan pengguna; tidak ada jalur otomatis ke SD. */
+  fun moveResultToSd(jobId: String, result: com.example.termux.TerClipperResult) {
+    val folder = result.folderPath ?: return
+    val active = _homeState.value.activeJob
+    if (active != null && !active.isTerminal) {
+      _snackbarMessage.tryEmit("Tunggu job yang sedang berjalan selesai dulu.")
+      return
+    }
+    val launch = TermuxRunner.runMoveToSd(getApplication(), folder, jobId, result.title,
+                                          settings.value.runInBackground)
+    if (launch is TermuxLaunchResult.Success) {
+      _homeState.update { it.copy(lastResult = launch, activeJob = ActiveJobState(
+        jobId = jobId, title = "Pindahkan ke kartu SD", modeCode = null,
+        startedAtMillis = System.currentTimeMillis())) }
+    } else {
+      _homeState.update { it.copy(lastResult = launch) }
+    }
+  }
+
   fun toggleWantMetadata(enabled: Boolean) {
     viewModelScope.launch { repository.setWantMetadata(enabled) }
   }
@@ -366,7 +388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       else ModelConfig.fallbackModel(state.selectedProvider)
     val result =
       if (resendOnly) {
-        TermuxRunner.runResendMetadata(getApplication(), url, jobId, currentSettings.runInBackground)
+        TermuxRunner.runResendMetadata(getApplication(), url, jobId, currentSettings.runInBackground, currentSettings.outputLocation)
       } else {
         TermuxRunner.runMetadataOnly(
           context = getApplication(),
@@ -376,6 +398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           model = model,
           fallbackModel = ModelConfig.effectiveFallback(state.selectedProvider, model, configuredFallback),
           runInBackground = currentSettings.runInBackground,
+          outputLocation = currentSettings.outputLocation,
         )
       }
     val dispatched = result is TermuxLaunchResult.Success
