@@ -83,12 +83,12 @@ fun SubtitlePreviewCard(
         )
         Column {
           Text(
-            text = "Gaya Visual Hardsub (ASS)",
+            text = "Gaya Subtitle (ASS)",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
-            text = "$fontName • 50px • #F5F5F5 • 1080p",
+            text = "$fontName • ukuran mengikuti resolusi video",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -109,7 +109,7 @@ fun SubtitlePreviewCard(
       }
     }
 
-    // Live 16:9 widescreen preview matching libass rendering rules
+    // Pratinjau 16:9. Skrip menyesuaikan ukuran dan margin dengan resolusi video sebenarnya, jadi ini gambaran gaya, bukan janji piksel.
     Box(
       modifier =
         Modifier.fillMaxWidth()
@@ -177,7 +177,7 @@ fun SubtitlePreviewCard(
         color = Color.Black.copy(alpha = 0.62f),
       ) {
         Text(
-          text = "1920×1080 • ${selectedStyle.displayName.uppercase()}",
+          text = "PRATINJAU • ${selectedStyle.displayName.uppercase()}",
           style = MaterialTheme.typography.labelSmall,
           color = SubtitleIvory,
           modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

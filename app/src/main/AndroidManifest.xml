@@ -16,6 +16,13 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <!-- TerClipper: tanpa ini Android 11+ menyembunyikan paketnya dan
+             tombol "Buka di TerClipper" akan selalu bilang belum terpasang. -->
+        <package android:name="com.ulil.terclipper" />
+        <package android:name="id.ulil.terintegrasi" />
+        <intent>
+            <action android:name="com.ulil.terclipper.OPEN_RESULT" />
+        </intent>
     </queries>
 
     <application
@@ -48,6 +55,32 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!--
+          Hasil akhir RUN_COMMAND, dikembalikan Termux lewat pending intent.
+          exported=false cukup, karena pending intent dikirim atas nama
+          aplikasi ini sendiri.
+        -->
+        <receiver
+            android:name=".termux.TermuxResultReceiver"
+            android:exported="false" />
+
+        <!--
+          Kabar progress dan metadata dari skrip Termux. Di manifest sejak
+          v2.3.0, dan skrip mengirimnya dengan paket tujuan yang jelas
+          (am broadcast -p ...), jadi kabar selesai tetap sampai walaupun
+          Android sudah mematikan proses aplikasi di tengah film.
+          exported=true wajib: pengirimnya proses Termux, aplikasi lain.
+        -->
+        <receiver
+            android:name=".termux.TermuxBroadcastReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.aistudio.termuxtube.kvrxnp.TT_PROGRESS" />
+                <action android:name="com.aistudio.termuxtube.kvrxnp.TT_METADATA" />
+                <action android:name="com.aistudio.termuxtube.kvrxnp.TT_AI_CONFIG" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

@@ -1,0 +1,215 @@
+{
+ "wireMagic": "pb3",
+ "events": [
+  {
+   "tStartMs": 0,
+   "dDurationMs": 5600,
+   "segs": [
+    {
+     "utf8": "أنا "
+    },
+    {
+     "utf8": "لا ",
+     "tOffsetMs": 400
+    },
+    {
+     "utf8": "أعرف ",
+     "tOffsetMs": 800
+    },
+    {
+     "utf8": "أين ",
+     "tOffsetMs": 1200
+    },
+    {
+     "utf8": "ذهب ",
+     "tOffsetMs": 1600
+    },
+    {
+     "utf8": "أخي.",
+     "tOffsetMs": 2000
+    }
+   ]
+  },
+  {
+   "tStartMs": 3600,
+   "dDurationMs": 3400,
+   "segs": [
+    {
+     "utf8": "انتظر "
+    },
+    {
+     "utf8": "قليلاً، ",
+     "tOffsetMs": 400
+    },
+    {
+     "utf8": "سأتصل ",
+     "tOffsetMs": 800
+    },
+    {
+     "utf8": "به ",
+     "tOffsetMs": 1200
+    },
+    {
+     "utf8": "الآن.",
+     "tOffsetMs": 1600
+    }
+   ]
+  },
+  {
+   "tStartMs": 7000,
+   "dDurationMs": 300,
+   "segs": [
+    {
+     "utf8": "لا!"
+    }
+   ]
+  },
+  {
+   "tStartMs": 9200,
+   "dDurationMs": 2000,
+   "segs": [
+    {
+     "utf8": "حسناً "
+    },
+    {
+     "utf8": "سأنتظر ",
+     "tOffsetMs": 400
+    },
+    {
+     "utf8": "هنا ",
+     "tOffsetMs": 800
+    },
+    {
+     "utf8": "حتى ",
+     "tOffsetMs": 1200
+    },
+    {
+     "utf8": "تعود.",
+     "tOffsetMs": 1600
+    }
+   ]
+  },
+  {
+   "tStartMs": 13000,
+   "dDurationMs": 9450,
+   "segs": [
+    {
+     "utf8": "عندما "
+    },
+    {
+     "utf8": "وصلنا ",
+     "tOffsetMs": 350
+    },
+    {
+     "utf8": "إلى ",
+     "tOffsetMs": 700
+    },
+    {
+     "utf8": "البيت ",
+     "tOffsetMs": 1050
+    },
+    {
+     "utf8": "القديم ",
+     "tOffsetMs": 1400
+    },
+    {
+     "utf8": "في ",
+     "tOffsetMs": 1750
+    },
+    {
+     "utf8": "آخر ",
+     "tOffsetMs": 2100
+    },
+    {
+     "utf8": "الشارع، ",
+     "tOffsetMs": 2450
+    },
+    {
+     "utf8": "وجدنا ",
+     "tOffsetMs": 2800
+    },
+    {
+     "utf8": "الباب ",
+     "tOffsetMs": 3150
+    },
+    {
+     "utf8": "مفتوحاً ",
+     "tOffsetMs": 3500
+    },
+    {
+     "utf8": "والنور ",
+     "tOffsetMs": 3850
+    },
+    {
+     "utf8": "مطفأً ",
+     "tOffsetMs": 4200
+    },
+    {
+     "utf8": "والكل ",
+     "tOffsetMs": 4550
+    },
+    {
+     "utf8": "نائماً ",
+     "tOffsetMs": 4900
+    },
+    {
+     "utf8": "في ",
+     "tOffsetMs": 5250
+    },
+    {
+     "utf8": "الداخل ",
+     "tOffsetMs": 5600
+    },
+    {
+     "utf8": "وكان ",
+     "tOffsetMs": 5950
+    },
+    {
+     "utf8": "صوت ",
+     "tOffsetMs": 6300
+    },
+    {
+     "utf8": "الريح ",
+     "tOffsetMs": 6650
+    },
+    {
+     "utf8": "يضرب ",
+     "tOffsetMs": 7000
+    },
+    {
+     "utf8": "النوافذ ",
+     "tOffsetMs": 7350
+    },
+    {
+     "utf8": "طول ",
+     "tOffsetMs": 7700
+    },
+    {
+     "utf8": "الليل ",
+     "tOffsetMs": 8050
+    },
+    {
+     "utf8": "كله ",
+     "tOffsetMs": 8400
+    },
+    {
+     "utf8": "بلا ",
+     "tOffsetMs": 8750
+    },
+    {
+     "utf8": "توقف.",
+     "tOffsetMs": 9100
+    }
+   ]
+  },
+  {
+   "tStartMs": 26000,
+   "dDurationMs": 600,
+   "segs": [
+    {
+     "utf8": "[موسيقى]"
+    }
+   ]
+  }
+ ]
+}

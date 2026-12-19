@@ -17,3 +17,18 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Skrip Python di assets dan tesnya
+__pycache__/
+*.pyc
+
+# Sampah build dan berkas sementara (v2.3.0): jangan sampai terlacak lagi.
+app/build/
+*/build/
+*.log
+*.tmp
+*.part
+hs_err_pid*.log
+replay_pid*.log
+*.keystore
+*.jks

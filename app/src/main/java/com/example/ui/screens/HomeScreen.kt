@@ -25,7 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Terminal
@@ -73,6 +77,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -83,13 +88,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.model.AiProvider
+import com.example.data.StoredMetadata
 import com.example.model.AutomationMode
+import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.DefaultTranscriptLanguages
+import com.example.model.OutputMode
+import com.example.model.VideoQualityOptions
 import com.example.model.TermuxLaunchResult
 import com.example.model.UserSettings
+import com.example.termux.AiShared
 import com.example.termux.TermuxRunner
 import com.example.ui.HomeUiState
+import com.example.ui.toRequest
+import com.example.ui.components.JobProgressCard
+import com.example.ui.components.MetadataCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioCard
@@ -102,16 +114,28 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 fun HomeScreen(
   state: HomeUiState,
   settings: UserSettings,
+  metadata: StoredMetadata,
   onUrlChange: (String) -> Unit,
   onPasteUrl: (String) -> Unit,
   onClearUrl: () -> Unit,
   onSelectMode: (AutomationMode) -> Unit,
-  onSelectProvider: (AiProvider) -> Unit,
-  onSelectModel: (String) -> Unit,
+  aiShared: AiShared? = null,
+  onReadAiSwitch: () -> Unit = {},
+  onOpenTerIntegrasi: () -> Unit = {},
   onSelectSubLang: (String) -> Unit,
   onSelectSubtitleStyle: (com.example.model.SubtitleStyle) -> Unit,
+  onSelectOutputMode: (OutputMode) -> Unit,
+  onSelectMaxHeight: (Int) -> Unit,
+  onDismissActiveJob: () -> Unit,
   onToggleSafeGuides: () -> Unit,
   onToggleBackground: (Boolean) -> Unit,
+  onToggleMetadata: (Boolean) -> Unit,
+  onMoveToSd: (String, com.example.termux.TerClipperResult) -> Unit = { _, _ -> },
+  onSelectMetadataTitle: (Int) -> Unit,
+  onRegenerateMetadata: (String) -> Unit,
+  onResendMetadata: (String) -> Unit,
+  onDismissMetadataFailure: () -> Unit,
+  onNotice: (String) -> Unit,
   onStartProcess: () -> Unit,
   onSetupDependencies: () -> Unit,
   onDeployScripts: () -> Unit,
@@ -119,46 +143,30 @@ fun HomeScreen(
   onOpenFDroid: () -> Unit,
   onOpenSettings: () -> Unit,
   onCopyText: (String, String) -> Unit,
+  jobHistory: List<com.example.model.JobRecord> = emptyList(),
   contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
   val clipboard = LocalClipboardManager.current
   val focusManager = LocalFocusManager.current
+  val context = LocalContext.current
 
-  val isSelectedProviderKeySet =
-    when (state.selectedProvider) {
-      AiProvider.GEMINI -> settings.geminiApiKey.isNotBlank()
-      AiProvider.OPENAI -> settings.openaiApiKey.isNotBlank()
-      AiProvider.GROQ -> settings.groqApiKey.isNotBlank()
-    }
 
-  Box(
-    modifier =
-      Modifier.fillMaxSize()
-        .background(
-          Brush.verticalGradient(
-            colors =
-              listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
-                Color.Transparent,
-              ),
-            endY = 520f,
-          )
-        ),
-    contentAlignment = Alignment.TopCenter,
-  ) {
-    LazyColumn(
-      modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val columns = com.example.ui.components.terColumns(maxWidth, maxHeight)
+    LazyVerticalStaggeredGrid(
+      columns = StaggeredGridCells.Fixed(columns),
+      horizontalArrangement = Arrangement.spacedBy(16.dp),
+      modifier = Modifier.fillMaxSize(),
       contentPadding =
         PaddingValues(
-          start = 16.dp,
-          end = 16.dp,
+          start = 20.dp,
+          end = 20.dp,
           top = contentPadding.calculateTopPadding() + 12.dp,
           bottom = contentPadding.calculateBottomPadding() + 28.dp,
         ),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalItemSpacing = 16.dp,
     ) {
-      // Top Studio Hero Header
-      item {
+      item(span = StaggeredGridItemSpan.FullLine) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
@@ -169,20 +177,7 @@ fun HomeScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              Box(
-                modifier =
-                  Modifier.size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Terminal,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(20.dp),
-                )
-              }
+              com.example.ui.components.TerLogo(Modifier.size(56.dp))
               Text(
                 text = "TermuxTube",
                 style = MaterialTheme.typography.headlineMedium,
@@ -191,7 +186,7 @@ fun HomeScreen(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              text = "Kontrol YouTube, AI Translator & Hardsub ASS",
+              text = "Film Arab dari YouTube jadi subtitle Bahasa Indonesia",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -214,6 +209,31 @@ fun HomeScreen(
             )
           }
         }
+      }
+
+      item { com.example.ui.components.SuccessRingCard(com.example.model.SuccessStats.from(jobHistory)) }
+
+      // Kabar nyata dari Termux, ditaruh paling atas supaya tidak perlu dicari
+      item {
+        val activeJob = state.activeJob
+        if (activeJob != null) {
+          JobProgressCard(job = activeJob, onDismiss = onDismissActiveJob, onMoveToSd = onMoveToSd)
+        }
+      }
+
+      // Teks yang sudah disiapkan juga di atas: inilah yang dicari pengguna
+      // waktu membuka aplikasi lagi, dan ia memang disimpan untuk itu.
+      item {
+        MetadataCard(
+          metadata = metadata,
+          jobRunning = state.activeJob?.isTerminal == false,
+          onSelectTitle = onSelectMetadataTitle,
+          onRegenerate = onRegenerateMetadata,
+          onResend = onResendMetadata,
+          onDismissFailure = onDismissMetadataFailure,
+          onCopyText = onCopyText,
+          onNotice = onNotice,
+        )
       }
 
       // Quick Termux Setup & Dependency Strip
@@ -245,7 +265,7 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "python • ffmpeg • yt-dlp • google-genai • openai • ~/bin/",
+                text = "python • ffmpeg • yt-dlp • termux-api • termux-am • skrip + modul bersama • font",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -446,12 +466,12 @@ fun HomeScreen(
       item {
         StudioCard {
           SectionHeader(
-            title = "Mode Otomatisasi (6 Pilihan)",
+            title = "Mau Hasil yang Mana?",
             icon = Icons.Rounded.VideoLibrary,
           )
 
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AutomationMode.entries.forEach { mode ->
+            AutomationMode.entries.filter { it != AutomationMode.TRANSCRIPT_LEGACY_5 }.forEach { mode ->
               ModeOptionRow(
                 mode = mode,
                 selected = mode == state.selectedMode,
@@ -471,11 +491,11 @@ fun HomeScreen(
         ) {
           StudioCard {
             SectionHeader(
-              title = "Bahasa Transkrip Asli",
+              title = "Transkrip Arab yang Diambil",
               icon = Icons.Rounded.Translate,
               trailing = {
                 Text(
-                  text = "SUB_LANGS=${state.subLang.ifBlank { "ar,ar-orig,ar-EG,ar-SA,en" }}",
+                  text = "SUB_LANGS=${state.subLang.ifBlank { DEFAULT_TRANSCRIPT_LANG }}",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.primary,
                 )
@@ -514,12 +534,18 @@ fun HomeScreen(
               }
             }
 
+            Text(
+              text = "Prompt terjemahannya khusus dialek Arab, jadi bawaannya hanya ar lalu ar-orig. Kode manual tetap boleh diisi, tetapi bahasa selain Arab hasilnya bisa melenceng.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             OutlinedTextField(
               value = state.subLang,
               onValueChange = onSelectSubLang,
               modifier = Modifier.fillMaxWidth().testTag("custom_lang_input"),
-              label = { Text("Kode bahasa kustom (ISO)") },
-              placeholder = { Text("Contoh: en, ja, ko, th, ar") },
+              label = { Text("Kode bahasa manual (kalau memang perlu)") },
+              placeholder = { Text("Contoh: ar-EG, ar-SA") },
               singleLine = true,
               textStyle =
                 MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -536,146 +562,73 @@ fun HomeScreen(
         }
       }
 
-      // AI Provider & Model Selector (Modes 4, 5, 6)
+      // Penyedia AI bersama: ditampilkan, bukan dipilih di sini
       item {
         AnimatedVisibility(
           visible = state.selectedMode.usesAi,
           enter = expandVertically(spring()) + fadeIn(),
           exit = shrinkVertically(spring()) + fadeOut(),
         ) {
-          val allowedProviders =
-            when (state.selectedMode) {
-              AutomationMode.TRANSCRIPT_GEMINI -> listOf(AiProvider.GEMINI)
-              AutomationMode.TRANSCRIPT_OPENAI_GROQ -> listOf(AiProvider.OPENAI, AiProvider.GROQ)
-              else -> AiProvider.entries
-            }
+          com.example.ui.components.AiSharedCard(
+            ai = aiShared,
+            onReadSwitch = onReadAiSwitch,
+            onOpenTerIntegrasi = onOpenTerIntegrasi,
+            trailingText = "BATCH=${settings.batchSize}",
+          )
+        }
+      }
 
+      // Bentuk hasil dan kualitas video
+      item {
+        AnimatedVisibility(
+          visible = state.selectedMode.usesVideoQuality,
+          enter = expandVertically(spring()) + fadeIn(),
+          exit = shrinkVertically(spring()) + fadeOut(),
+        ) {
           StudioCard {
             SectionHeader(
-              title = "Provider & Model AI",
-              icon = Icons.Rounded.AutoAwesome,
-              trailing = {
-                Text(
-                  text = "BATCH=${settings.batchSize}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.tertiary,
-                )
-              },
+              title =
+                if (state.selectedMode == AutomationMode.ARAB_FILM) "Hasil Film dan Kualitas"
+                else "Kualitas Video",
+              icon = Icons.Rounded.Movie,
             )
 
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              allowedProviders.forEach { provider ->
-                val isSelected = provider == state.selectedProvider
-                Surface(
-                  modifier =
-                    Modifier.weight(1f)
-                      .clip(RoundedCornerShape(12.dp))
-                      .clickable { onSelectProvider(provider) }
-                      .testTag("provider_chip_${provider.id}"),
-                  shape = RoundedCornerShape(12.dp),
-                  color =
-                    if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerLow,
-                  border =
-                    BorderStroke(
-                      width = if (isSelected) 1.5.dp else 1.dp,
-                      color =
-                        if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                ) {
-                  Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                  ) {
-                    Text(
-                      text = provider.displayName,
-                      style = MaterialTheme.typography.titleSmall,
-                      color =
-                        if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                      text = provider.id,
-                      style = MaterialTheme.typography.labelSmall,
-                      color =
-                        if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                }
-              }
-            }
-
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              state.selectedProvider.models.forEach { model ->
-                val selected = model == state.selectedModel
-                FilterChip(
-                  selected = selected,
-                  onClick = { onSelectModel(model) },
-                  label = {
-                    Text(
-                      text = model,
-                      fontFamily = JetBrainsMonoFontFamily,
-                      style = MaterialTheme.typography.labelSmall,
-                    )
-                  },
-                  colors =
-                    FilterChipDefaults.filterChipColors(
-                      selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                      selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    ),
-                  border =
-                    FilterChipDefaults.filterChipBorder(
-                      enabled = true,
-                      selected = selected,
-                      selectedBorderColor = MaterialTheme.colorScheme.tertiary,
-                      borderColor = MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                  modifier = Modifier.testTag("model_chip_$model"),
+            if (state.selectedMode == AutomationMode.ARAB_FILM) {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.ui.components.TerSegmented(
+                  options = OutputMode.entries.toList(),
+                  selected = state.selectedOutputMode,
+                  label = { if (it == OutputMode.SOFTSUB) "${it.displayName} (bawaan)" else it.displayName },
+                  onSelect = onSelectOutputMode,
+                  testTag = { "output_mode_${it.id}" },
                 )
+                Text(state.selectedOutputMode.description,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
             }
 
-            if (!isSelectedProviderKeySet) {
-              Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth().clickable { onOpenSettings() },
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Text(
-                    text =
-                      "${state.selectedProvider.envKeyName} belum diisi di aplikasi. Ketuk untuk mengatur & sinkron ke ~/.bashrc.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.weight(1f),
-                  )
-                }
-              }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = "Kualitas video paling tinggi yang diunduh",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              com.example.ui.components.TerSegmented(
+                options = VideoQualityOptions, selected = state.selectedMaxHeight,
+                label = { "${it}p" }, onSelect = onSelectMaxHeight,
+                testTag = { "quality_chip_$it" })
+              Text(
+                text = "720p jauh lebih ringan untuk kuota dan penyimpanan tablet. Film Arab lama sering memang tidak punya sumber di atas itu, jadi 1080p hanya berguna kalau sumbernya ada.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
             }
           }
         }
       }
 
-      // Live ASS Hardsub Visual Preview (Mode 6)
+      // Pratinjau gaya subtitle ASS (mode 6)
       item {
         AnimatedVisibility(
           visible = state.selectedMode.usesSubtitleStyle,
@@ -692,17 +645,123 @@ fun HomeScreen(
         }
       }
 
+      // Judul, deskripsi, dan hashtag
+      item {
+        val modeMakesSubtitles = state.selectedMode.producesIndonesianSubtitles
+        val jobRunning = state.activeJob?.isTerminal == false
+        val hasUrl = TermuxRunner.isValidYouTubeUrl(TermuxRunner.extractYouTubeUrl(state.url))
+        StudioCard {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(
+                text = "Siapkan judul, deskripsi & hashtag",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text =
+                  when {
+                    !modeMakesSubtitles ->
+                      "Mode ini tidak menghasilkan subtitle Indonesia, padahal subtitle " +
+                        "itulah bahan judul dan deskripsinya. Pilihanmu tetap tersimpan " +
+                        "untuk mode 4, 5, dan 6."
+                    settings.wantMetadata ->
+                      "Sesudah subtitle Indonesia selesai, Termux membuat tiga judul, " +
+                        "deskripsi siap salin, dan hashtag. Satu panggilan AI tambahan, " +
+                        "dan kalau langkah ini gagal, film dan subtitlenya tetap selesai."
+                    else ->
+                      "Mati, jadi job ini berhenti di subtitle dan videonya. Teksnya " +
+                        "tetap bisa dibuat kapan pun dari subtitle yang sudah ada."
+                  },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = settings.wantMetadata,
+              onCheckedChange = onToggleMetadata,
+              enabled = modeMakesSubtitles,
+              colors =
+                SwitchDefaults.colors(
+                  checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                  checkedTrackColor = MaterialTheme.colorScheme.primary,
+                ),
+              modifier = Modifier.testTag("metadata_switch"),
+            )
+          }
+
+          Text(
+            text =
+              "Sudah punya subtitle Indonesia untuk tautan di atas? Teksnya bisa dibuat " +
+                "sendiri, tanpa mengunduh atau menerjemahkan ulang.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = { onRegenerateMetadata(state.url) },
+              enabled = hasUrl && !jobRunning,
+              modifier = Modifier.testTag("metadata_only_button"),
+            ) {
+              Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+              Text("  Buat metadata saja")
+            }
+            OutlinedButton(
+              onClick = { onResendMetadata(state.url) },
+              enabled = hasUrl && !jobRunning,
+              modifier = Modifier.testTag("resend_metadata_home_button"),
+            ) {
+              Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+              Text("  Ambil ulang dari Termux")
+            }
+          }
+          if (!hasUrl) {
+            Text(
+              text = "Tempel tautan YouTube dulu supaya dua tombol ini bisa dipakai.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          } else if (jobRunning) {
+            Text(
+              text = "Tunggu job yang sedang berjalan selesai dulu.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
+      item {
+        StudioCard {
+          Text("Hasil dan kartu SD", style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface)
+          Text("Hasil selesai di Downloads, satu folder sendiri per video berisi video, " +
+              "subtitle ASS, SRT, dan metadatanya. TermuxTube tidak memindahkannya sendiri: " +
+              "sesudah selesai ada tombol Pindahkan ke kartu SD di kartu hasil dan riwayat, " +
+              "dan tombol itu hanya jalan kalau kamu menekannya. Sekali saja di Termux, " +
+              "jalankan termux-setup-storage lalu beri izin penyimpanan supaya kartu SD " +
+              "terlihat sebagai ~/storage/external-1.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+      }
+
       // Execution Control & Launch CTA
       item {
         val previewCmd =
           TermuxRunner.buildAutomationCommandPreview(
-            url = state.url.ifBlank { "https://youtu.be/VIDEO_ID" },
-            mode = state.selectedMode,
-            provider = state.selectedProvider,
-            model = state.selectedModel,
-            subLang = state.subLang.ifBlank { "ar,ar-orig,ar-EG,ar-SA,en" },
-            subtitleStyle = state.selectedSubtitleStyle,
+            request =
+              state.toRequest(jobId = "<id-job>", settings = settings)
+                .copy(url = state.url.ifBlank { "https://youtu.be/VIDEO_ID" }),
             settings = settings,
+            appPackage = context.packageName,
           )
 
         StudioCard {
@@ -720,9 +779,9 @@ fun HomeScreen(
               Text(
                 text =
                   if (settings.runInBackground) {
-                    "RUN_COMMAND_BACKGROUND = true (pantau notifikasi)"
+                    "Terminal tidak dibuka. Kabar progress tetap masuk selama proses aplikasi ini hidup."
                   } else {
-                    "Buka jendela terminal Termux saat berjalan"
+                    "Buka jendela terminal Termux, jadi kamu bisa melihat lognya sendiri"
                   },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -747,30 +806,11 @@ fun HomeScreen(
             copyTestTag = "copy_preview_command_button",
           )
 
-          Button(
-            onClick = {
-              focusManager.clearFocus()
-              onStartProcess()
-            },
-            modifier = Modifier.fillMaxWidth().height(54.dp).testTag("start_process_button"),
-            shape = RoundedCornerShape(14.dp),
-            colors =
-              ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.PlayArrow,
-              contentDescription = null,
-              modifier = Modifier.size(22.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = stringResource(id = R.string.action_start_termux),
-              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            )
-          }
+          com.example.ui.components.TerPrimaryButton(
+            text = stringResource(id = R.string.action_start_termux),
+            onClick = { focusManager.clearFocus(); onStartProcess() },
+            modifier = Modifier.fillMaxWidth().testTag("start_process_button"),
+          )
         }
       }
 
@@ -896,8 +936,8 @@ private fun ModeOptionRow(
       AutomationMode.AUDIO_MP3 -> Icons.Rounded.GraphicEq
       AutomationMode.VIDEO_SRT -> Icons.Rounded.Subtitles
       AutomationMode.TRANSCRIPT_GEMINI -> Icons.Rounded.AutoAwesome
-      AutomationMode.TRANSCRIPT_OPENAI_GROQ -> Icons.Rounded.Translate
-      AutomationMode.FULL_HARDSUB -> Icons.Rounded.Download
+      AutomationMode.TRANSCRIPT_LEGACY_5 -> Icons.Rounded.Translate
+      AutomationMode.ARAB_FILM -> Icons.Rounded.Download
     }
 
   Surface(
@@ -941,20 +981,21 @@ private fun ModeOptionRow(
           style = MaterialTheme.typography.titleSmall,
           color = MaterialTheme.colorScheme.onSurface,
         )
-        Text(
+        // Rinciannya di balik ketukan: yang tidak dipilih cukup namanya.
+        if (selected) Text(
           text = mode.description,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
 
-      if (mode == AutomationMode.FULL_HARDSUB) {
+      if (mode == AutomationMode.ARAB_FILM) {
         Surface(
           shape = RoundedCornerShape(6.dp),
           color = MaterialTheme.colorScheme.secondaryContainer,
         ) {
           Text(
-            text = "PRO",
+            text = "UTAMA",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.secondary,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

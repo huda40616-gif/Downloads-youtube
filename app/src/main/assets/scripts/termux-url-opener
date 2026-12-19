@@ -1,0 +1,1093 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -uo pipefail
+
+# ==============================================================================
+# TermuxTube: film Arab dari YouTube -> subtitle Indonesia
+# ~/bin/termux-url-opener, dipanggil aplikasi lewat RUN_COMMAND, dari menu
+# Share, atau manual di terminal.
+#
+# Urutan kerjanya sengaja begini: prasyarat, subtitle, terjemahan, baru video.
+# Versi lama mengunduh filmnya dulu, dan itu pernah menghabiskan hampir
+# 600 MB sebelum ketahuan subtitlenya kena batas laju YouTube.  Tanpa
+# transkrip Arab tidak ada produknya, jadi transkrip yang menentukan.
+#
+# Folder job dinamai dari ID video, bukan dari jam.  Setiap tahap dilewati
+# kalau hasilnya sudah ada dan valid, dan terjemahan menyimpan checkpoint
+# tiap batch, jadi job yang gagal tinggal dilanjutkan.  Kegagalan selalu
+# dilaporkan ke aplikasi dan ke notifikasi; job tidak pernah menggantung
+# sebagai "sedang berjalan".
+#
+# Hasil bawaan mode 6 adalah softsub MKV: selesai dalam hitungan detik, gambar
+# tidak diturunkan kualitasnya, subtitle bisa dimatikan.  Hardsub tetap ada
+# untuk televisi atau berbagi, dengan batas tinggi dan preset cepat.
+# ==============================================================================
+
+TT_SCRIPTS_VERSION="2.4.0"
+
+URL=""
+MODE=""
+LEGACY_AI_ARGS=0
+AI_PROVIDER_NAME=""
+AI_MODEL=""
+STATUS_JOB_KIND=""
+METADATA_JOB_ID=""
+AI_KEY_PRESENT=""
+SUB_LANGS="ar,ar-orig"
+SUB_STYLE="cinematic"
+BATCH_SIZE=60
+FONT_NAME="Montserrat"
+OUTPUT_KIND="softsub"
+MAX_HEIGHT=720
+APP_PACKAGE="com.aistudio.termuxtube.kvrxnp"
+JOB_ID=""
+KEEP_TMP=0
+WANT_METADATA=0
+METADATA_ONLY=0
+RESEND_METADATA=0
+RESEND_RESULT=0
+PARENT_JOB_ID=""
+ADOPT_LEGACY=""
+NO_CONDENSE=0
+
+TMP_DIR="$HOME/.yt_automation_tmp"
+FONTS_DIR="$HOME/fonts"
+OUT_DIR=""
+OUT_ROOT=""
+OUTPUT_SOURCES=()
+OUTPUT_NAMES=()
+STORAGE="downloads"
+MOVE_TO_SD=""
+MOVE_TITLE=""
+STORAGE_KIND=""
+STORAGE_FSTYPE=""
+STORAGE_MESSAGE=""
+STORAGE_FALLBACK=0
+JOB_DIR=""
+STATUS_FILE=""
+VIDEO_ID=""
+SAFE_TITLE=""
+BASE_NAME=""
+SOURCE_VIDEO=""
+SUB_RAW=""
+SUB_KIND=""
+SUB_LANG_USED=""
+INFO_WIDTH=""
+INFO_HEIGHT=""
+INTERACTIVE=0
+CURRENT_STAGE="start"
+CURRENT_LABEL="Menyiapkan job"
+FAIL_REASON=""
+FINISHED=0
+OUTPUTS=()
+COOKIES_ARGS=()
+
+# Skrip Python disebarkan di samping file ini.  Kalau file ini dipanggil lewat
+# PATH, ~/bin adalah tebakan yang benar di Termux.
+case "${BASH_SOURCE[0]:-$0}" in
+  */*) SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)" ;;
+  *)   SCRIPT_DIR="$HOME/bin" ;;
+esac
+if [ ! -f "$SCRIPT_DIR/tt_status.py" ] && [ -f "$HOME/bin/tt_status.py" ]; then
+  SCRIPT_DIR="$HOME/bin"
+fi
+
+# API key ditulis aplikasi ke ~/.bashrc; sesi RUN_COMMAND tidak membacanya sendiri.
+if [ -f "$HOME/.bashrc" ]; then
+  # shellcheck disable=SC1090,SC1091
+  source "$HOME/.bashrc" >/dev/null 2>&1 || true
+fi
+
+# ------------------------------------------------------------------------------
+# Log, notifikasi, progress
+# ------------------------------------------------------------------------------
+
+log() { printf '[TermuxTube] %s\n' "$*" >&2; }
+
+notify() {
+  if command -v termux-notification >/dev/null 2>&1; then
+    termux-notification --id 40616 --title "$1" --content "$2" --ongoing >/dev/null 2>&1 || true
+  fi
+}
+
+notify_done() {
+  if command -v termux-notification >/dev/null 2>&1; then
+    termux-notification --id 40616 --title "$1" --content "$2" >/dev/null 2>&1 || true
+  fi
+}
+
+# send_status STATE STAGE LABEL [MESSAGE] [CURRENT] [TOTAL] [PERCENT]
+send_status() {
+  [ -f "$SCRIPT_DIR/tt_status.py" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  local args=(--app-package "$APP_PACKAGE" --job-id "${JOB_ID:-$VIDEO_ID}"
+              --state "$1" --stage "$2" --label "$3" --message "${4:-}")
+  [ -n "$STATUS_FILE" ] && args+=(--status-file "$STATUS_FILE")
+  [ -n "${5:-}" ] && args+=(--current "$5")
+  [ -n "${6:-}" ] && args+=(--total "$6")
+  [ -n "${7:-}" ] && args+=(--percent "$7")
+  [ -n "$STATUS_JOB_KIND" ] && args+=(--job-kind "$STATUS_JOB_KIND")
+  [ -n "$STATUS_JOB_KIND" ] && [ -n "$PARENT_JOB_ID" ] && args+=(--parent-job-id "$PARENT_JOB_ID")
+  [ -n "$SAFE_TITLE" ] && args+=(--title "$SAFE_TITLE")
+  python3 "$SCRIPT_DIR/tt_status.py" "${args[@]}" >/dev/null 2>&1 || true
+}
+
+stage() {
+  CURRENT_STAGE="$1"
+  CURRENT_LABEL="$2"
+  log "$2${3:+ — $3}"
+  notify "TermuxTube: $2" "${3:-${SAFE_TITLE:-$URL}}"
+  send_status running "$1" "$2" "${3:-}"
+}
+
+die() {
+  FAIL_REASON="$1"   # trap yang melaporkannya, sekali saja
+  exit 1
+}
+
+on_exit() {
+  local code=$?
+  trap - EXIT INT TERM
+  if [ "$code" -ne 0 ] && [ "$FINISHED" -eq 0 ]; then
+    local reason="$FAIL_REASON" already_reported=0
+    if [ -z "$reason" ] && [ -n "$STATUS_FILE" ] && [ -f "$SCRIPT_DIR/tt_status.py" ]; then
+      # Skrip Python sering tahu sebabnya lebih persis (404 model pensiun,
+      # misalnya), dan sudah mengirimkannya.  Jangan timpa atau kirim ulang.
+      reason="$(python3 "$SCRIPT_DIR/tt_status.py" --print-failed-message "$STATUS_FILE" 2>/dev/null || true)"
+      [ -n "$reason" ] && already_reported=1
+    fi
+    if [ -z "$reason" ]; then
+      reason="Job berhenti pada tahap \"$CURRENT_LABEL\" (kode $code). Folder job dipertahankan, jadi jalankan lagi untuk melanjutkan dari sana."
+    fi
+    [ "$already_reported" -eq 1 ] || send_status failed "$CURRENT_STAGE" "$CURRENT_LABEL" "$reason"
+    notify_done "TermuxTube gagal" "$reason"
+    log "GAGAL: $reason"
+  fi
+  if command -v termux-wake-unlock >/dev/null 2>&1; then
+    termux-wake-unlock >/dev/null 2>&1 || true
+  fi
+  exit "$code"
+}
+trap on_exit EXIT
+trap 'FAIL_REASON="Job dihentikan. Hasil tahap yang sudah selesai dipertahankan di folder job."; exit 130' INT
+trap 'FAIL_REASON="Job dihentikan sistem. Hasil tahap yang sudah selesai dipertahankan di folder job."; exit 143' TERM
+
+usage() {
+  cat <<'EOF'
+Pakai: termux-url-opener [URL] [pilihan]
+
+  --url URL                 --mode 1..6
+  --provider/--model/--fallback-model
+                            diterima demi pemanggilan lama, lalu diabaikan
+                            dengan pesan; sakelar TerIntegrasi yang menentukan
+  --lang ar,ar-orig         --style cinematic|outline|box
+  --batch-size N            --font NAMA
+  --output softsub|hardsub  --max-height 720|1080
+  --app-package PAKET       --job-id ID
+  --move-to-sd FOLDER       pindahkan satu folder hasil yang sudah selesai
+                            ke kartu SD; hanya atas permintaan pengguna
+  --keep-tmp                --adopt-legacy DIR
+  --no-condense             --help
+  --metadata                sesudah subtitle Indonesia selesai, buat juga
+                            tiga judul, deskripsi, dan hashtag (teks siap
+                            salin; tidak ada yang diunggah)
+  --metadata-only           buat ulang metadata saja dari subtitle Indonesia
+                            yang sudah ada di folder job, tanpa unduhan
+  --resend-metadata         kirim ulang metadata.json yang sudah ada ke
+                            aplikasi, tanpa memanggil API
+  --resend-result           kirim ulang path hasil dari done.json, untuk
+                            kabar selesai yang hilang saat aplikasi mati
+  --parent-job-id ID        job film yang dilayani pekerjaan pilihan ini
+
+Mode: 1 video, 2 audio MP3, 3 video + transkrip, 4 transkrip + terjemahan,
+5 nama lama untuk 4 (penyedianya sakelar TerIntegrasi), 6 film + subtitle Indonesia.
+EOF
+}
+
+# ------------------------------------------------------------------------------
+# Argumen
+# ------------------------------------------------------------------------------
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --*=*)
+      key="${1%%=*}"; value="${1#*=}"; shift; set -- "$key" "$value" "$@"; continue ;;
+  esac
+  case "$1" in
+    --url) URL="${2:-}"; shift 2 ;;
+    --mode) MODE="${2:-}"; shift 2 ;;
+    --provider|--model|--fallback-model) LEGACY_AI_ARGS=1; shift 2 ;;
+    --lang) SUB_LANGS="${2:-ar,ar-orig}"; shift 2 ;;
+    --style) SUB_STYLE="${2:-cinematic}"; shift 2 ;;
+    --batch-size) BATCH_SIZE="${2:-60}"; shift 2 ;;
+    --font) FONT_NAME="${2:-Montserrat}"; shift 2 ;;
+    --output) OUTPUT_KIND="${2:-softsub}"; shift 2 ;;
+    --max-height) MAX_HEIGHT="${2:-720}"; shift 2 ;;
+    --app-package) APP_PACKAGE="${2:-$APP_PACKAGE}"; shift 2 ;;
+    --job-id) JOB_ID="${2:-}"; shift 2 ;;
+    --adopt-legacy) ADOPT_LEGACY="${2:-}"; shift 2 ;;
+    --storage) shift 2 ;;  # lama; hasil kini selalu selesai di Downloads
+    --move-to-sd) MOVE_TO_SD="${2:-}"; shift 2 ;;
+    --result-title) MOVE_TITLE="${2:-}"; shift 2 ;;
+    --keep-tmp) KEEP_TMP=1; shift ;;
+    --metadata) WANT_METADATA=1; shift ;;
+    --metadata-only) METADATA_ONLY=1; shift ;;
+    --resend-metadata) RESEND_METADATA=1; shift ;;
+    --resend-result) RESEND_RESULT=1; shift ;;
+    --parent-job-id) PARENT_JOB_ID="${2:-}"; shift 2 ;;
+    --no-condense) NO_CONDENSE=1; shift ;;
+    --help|-h) usage; FINISHED=1; exit 0 ;;
+    --*) die "Pilihan tidak dikenal: $1. Jalankan dengan --help untuk daftarnya." ;;
+    *)
+      if [ -z "$URL" ]; then URL="$1"; shift
+      else die "Argumen berlebih: $1"; fi ;;
+  esac
+done
+
+if [ "$LEGACY_AI_ARGS" -eq 1 ]; then
+  log "--provider/--model/--fallback-model diabaikan: penyedia dan model datang dari sakelar AI TerIntegrasi (~/.ter-family/ai-providers.json), dan pilihan lokal tidak boleh diam-diam menimpanya."
+fi
+# Kabar keluarga butuh ID pekerjaan bahkan untuk kegagalan paling awal yang
+# tidak meninggalkan berkas apa pun.  Aplikasi selalu mengirimnya; terminal
+# manual mendapat satu di sini.
+[ -n "$JOB_ID" ] || JOB_ID="manual-$(date +%s)-$$"
+if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ]; then STATUS_JOB_KIND="metadata"
+elif [ "$RESEND_RESULT" -eq 1 ]; then STATUS_JOB_KIND="result"; fi
+case "$SUB_STYLE" in cinematic|outline|box) ;; *) die "Gaya subtitle tidak dikenal: $SUB_STYLE" ;; esac
+case "$OUTPUT_KIND" in softsub|hardsub) ;; *) die "Hasil tidak dikenal: $OUTPUT_KIND (softsub atau hardsub)" ;; esac
+case "$MAX_HEIGHT" in 720|1080) ;; *) die "Batas tinggi harus 720 atau 1080, bukan $MAX_HEIGHT" ;; esac
+case "$BATCH_SIZE" in ''|*[!0-9]*) die "Ukuran batch harus angka: $BATCH_SIZE" ;; esac
+
+if [ -n "$MOVE_TO_SD" ]; then
+  # --job-id di sini ID pemindahannya sendiri.  Filmnya disebut lewat
+  # --parent-job-id, jadi kartu SD yang tidak terpasang tidak pernah bisa
+  # menandai film yang sudah selesai sebagai gagal.
+  python3 "$SCRIPT_DIR/tt_status.py" --move-to-sd "$MOVE_TO_SD" \
+    --app-package "$APP_PACKAGE" --job-id "$JOB_ID" --result-title "$MOVE_TITLE" \
+    --parent-job-id "$PARENT_JOB_ID"
+  code=$?
+  FINISHED=1
+  exit "$code"
+fi
+
+if [ -z "$URL" ]; then
+  [ -t 0 ] || die "Tidak ada URL yang diberikan."
+  INTERACTIVE=1
+  read -r -p "Masukkan URL YouTube: " URL
+fi
+[ -n "$URL" ] || die "Tidak ada URL yang diberikan."
+
+if [ "$METADATA_ONLY" -eq 1 ] && [ "$RESEND_METADATA" -eq 1 ]; then
+  die "--metadata-only dan --resend-metadata tidak bisa dipakai bersamaan; yang satu memanggil AI, yang lain sengaja tidak."
+fi
+# Pekerjaan metadata yang berdiri sendiri tidak punya mode unduhan, dan
+# memaksanya mengarang satu hanya akan membuka jalan ke unduhan yang tidak
+# diminta siapa pun.
+if [ -z "$MODE" ] && [ "$METADATA_ONLY" -eq 0 ] && [ "$RESEND_METADATA" -eq 0 ] && [ "$RESEND_RESULT" -eq 0 ]; then
+  [ -t 0 ] || die "Tidak ada mode yang diberikan (pakai --mode 1 sampai 6)."
+  INTERACTIVE=1
+  cat >&2 <<'EOF'
+========================================================
+  TermuxTube — film Arab dengan subtitle Indonesia
+========================================================
+1) Video saja
+2) Audio MP3
+3) Video + transkrip asli (.srt)
+4) Transkrip + terjemahan Indonesia (sakelar TerIntegrasi)
+5) Nama lama untuk 4; penyedianya tetap sakelar TerIntegrasi
+6) Film + subtitle Indonesia (softsub MKV, atau hardsub)
+--------------------------------------------------------
+EOF
+  read -r -p "Pilih mode [1-6]: " MODE
+fi
+case "$MODE" in ""|1|2|3|4|5|6) ;; *) die "Mode tidak dikenal: $MODE (gunakan 1-6)" ;; esac
+
+# Mode 5 dulu berarti OpenAI/Groq.  Keduanya sudah keluar dari jalur aktif
+# keluarga Ter, jadi mode itu kini nama lama untuk pekerjaan yang sama dengan
+# mode 4; riwayat lama tetap bisa dijalankan ulang, penyedianya sakelar.
+[ "$MODE" = "5" ] && log "Mode 5 adalah nama lama: penyedia AI-nya sekarang sakelar TerIntegrasi, bukan OpenAI/Groq."
+
+# ------------------------------------------------------------------------------
+# Prasyarat, folder, identitas video
+# ------------------------------------------------------------------------------
+
+check_prerequisites() {
+  stage prereq "Memeriksa prasyarat" "yt-dlp, python3, ffmpeg, skrip TermuxTube"
+  local missing=() cmd script
+  local needed=(yt-dlp python3 ffmpeg ffprobe)
+  if [ "$RESEND_METADATA" -eq 1 ] || [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_RESULT" -eq 1 ]; then
+    # Mengirim ulang metadata tidak boleh gagal gara-gara yt-dlp belum
+    # terpasang.  ffprobe tetap berguna untuk durasi dan orientasi, tapi
+    # info.json job bisa menggantikannya, jadi ia tidak wajib di sini.
+    needed=(python3)
+  fi
+  for cmd in "${needed[@]}"; do
+    command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    die "Belum terpasang di Termux: ${missing[*]}. Jalankan Setup Dependensi di aplikasi, atau manual: pkg install -y python ffmpeg && pip install -U yt-dlp"
+  fi
+  if [ ! -f "$HOME/.ter-family/ter_ai.py" ] && [ ! -f "$SCRIPT_DIR/ter_ai.py" ]; then
+    die "Modul bersama ter_ai.py belum ada di ~/.ter-family/ maupun $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi supaya semuanya terkirim utuh."
+  fi
+  for script in tt_status.py tt_subtitles.py translate_ai.py srt_to_ass.py; do
+    [ -f "$SCRIPT_DIR/$script" ] || die "Skrip $script tidak ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi supaya semuanya terkirim utuh."
+  done
+  if [ ! -f "$SCRIPT_DIR/make_metadata.py" ]; then
+    if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ]; then
+      die "Skrip make_metadata.py tidak ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi, lalu coba lagi."
+    elif [ "$WANT_METADATA" -eq 1 ]; then
+      # Filmnya tidak boleh batal gara-gara langkah pilihan.  Langkah
+      # metadatanya sendiri yang akan mencatat lewatan ini nanti.
+      log "make_metadata.py belum ada di $SCRIPT_DIR; job utama tetap jalan tanpa metadata."
+    fi
+  fi
+}
+
+prepare_folders() {
+  # Folder kerja sengaja tetap di memori internal.  Checkpoint terjemahan,
+  # berkas sebagian yt-dlp, dan rename atomik butuh filesystem POSIX yang
+  # cepat; SD exFAT/FAT32 tidak menjanjikan itu, dan FAT32 bahkan menolak
+  # sumber di atas 4 GB.  Yang pindah ke SD adalah hasil akhirnya, dan
+  # pembersih aplikasi tetap bisa menghapus folder job yang sudah selesai.
+  mkdir -p "$TMP_DIR" "$FONTS_DIR"
+  # Hasil selalu selesai di Downloads dulu, atas keputusan pengguna: ia
+  # memindahkannya ke kartu SD sendiri lewat tombol sesudah selesai.  Jadi
+  # SD yang tidak ada tidak pernah menggagalkan unduhan.
+  STORAGE_KIND="downloads"; STORAGE_FALLBACK=0
+  OUT_DIR="$HOME/storage/downloads"; [ -d "$HOME/storage" ] || OUT_DIR="$HOME/downloads"
+  mkdir -p "$OUT_DIR"
+  OUT_ROOT="$OUT_DIR"
+  if [ -f "$HOME/cookies.txt" ]; then
+    COOKIES_ARGS=(--cookies "$HOME/cookies.txt")
+    log "Memakai ~/cookies.txt yang kamu taruh sendiri."
+  fi
+  if command -v termux-wake-lock >/dev/null 2>&1; then
+    termux-wake-lock >/dev/null 2>&1 || true
+  fi
+}
+
+video_id_from_url() {
+  python3 - "$URL" <<'PY'
+import re, sys
+url = sys.argv[1]
+patterns = (r"[?&]v=([A-Za-z0-9_-]{6,20})", r"youtu\.be/([A-Za-z0-9_-]{6,20})",
+            r"/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{6,20})")
+for pattern in patterns:
+    found = re.search(pattern, url)
+    if found:
+        print(found.group(1)); break
+PY
+}
+
+fetch_info() {  # $1 = file tujuan
+  yt-dlp --skip-download --no-playlist --ignore-no-formats-error \
+    --sleep-requests 1 "${COOKIES_ARGS[@]}" --dump-single-json "$URL" > "$1.tmp" \
+    && [ -s "$1.tmp" ] && mv "$1.tmp" "$1"
+}
+
+identify_video() {
+  VIDEO_ID="$(video_id_from_url)"
+  local pending=""
+  if [ -z "$VIDEO_ID" ]; then
+    # Tautan pendek atau bentuk yang tidak dikenal: satu ekstraksi untuk ID,
+    # dan info-json-nya dipakai lagi untuk judul, bukan dibuang.
+    if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ] || [ "$RESEND_RESULT" -eq 1 ]; then
+      die "ID video tidak terbaca dari tautan ini, dan pekerjaan ini tidak mengunduh info video. Pakai tautan YouTube biasa untuk video yang sama."
+    fi
+    stage info "Membaca info video" "$URL"
+    pending="$TMP_DIR/.info-$$.json"
+    fetch_info "$pending" || die "yt-dlp tidak bisa membaca video ini. Periksa tautannya, lalu coba lagi."
+    VIDEO_ID="$(info_value "$pending" id || true)"
+    [ -n "$VIDEO_ID" ] || die "ID video tidak ditemukan dari info yt-dlp."
+  fi
+  JOB_DIR="$TMP_DIR/$VIDEO_ID"
+  mkdir -p "$JOB_DIR"
+  STATUS_FILE="$JOB_DIR/status.json"
+  if [ -n "$pending" ] && [ -f "$pending" ]; then
+    [ -f "$JOB_DIR/info.json" ] || mv "$pending" "$JOB_DIR/info.json"
+    rm -f "$pending"
+  fi
+  adopt_legacy
+  if [ -n "$STATUS_JOB_KIND" ] && [ -z "$PARENT_JOB_ID" ]; then
+    # Film yang dilayani pekerjaan pilihan ini, dari done.json jobnya
+    # sendiri; ID video jadi jaring pengaman untuk job manual lama.
+    PARENT_JOB_ID="$(python3 "$SCRIPT_DIR/tt_status.py" --print-done-job-id "$JOB_DIR" 2>/dev/null || true)"
+    [ -n "$PARENT_JOB_ID" ] || PARENT_JOB_ID="$VIDEO_ID"
+    [ "$PARENT_JOB_ID" = "$JOB_ID" ] && PARENT_JOB_ID="$VIDEO_ID"
+  fi
+  log "Job $VIDEO_ID di $JOB_DIR (mode $MODE, skrip $TT_SCRIPTS_VERSION)"
+}
+
+info_value() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+value = data.get(sys.argv[2])
+if value in (None, ""):
+    sys.exit(1)
+print(value)
+PY
+}
+
+link_or_copy() {
+  # Hardlink kalau satu sistem file: film 600 MB berpindah tanpa disalin.
+  ln "$1" "$2" 2>/dev/null || cp "$1" "$2"
+}
+
+adopt_legacy() {
+  [ -n "$ADOPT_LEGACY" ] || return 0
+  [ -d "$ADOPT_LEGACY" ] || die "Folder lama tidak ditemukan: $ADOPT_LEGACY"
+  stage adopt "Mengadopsi folder job lama" "$ADOPT_LEGACY"
+  local name file base lang adopted=0
+  for name in source.mp4 source.mkv source.webm translated.id.srt styled.ass \
+              translation_checkpoint.json info.json; do
+    if [ -f "$ADOPT_LEGACY/$name" ] && [ ! -e "$JOB_DIR/$name" ]; then
+      link_or_copy "$ADOPT_LEGACY/$name" "$JOB_DIR/$name" && adopted=$((adopted + 1))
+      log "Diadopsi: $name"
+    fi
+  done
+  for file in "$ADOPT_LEGACY"/sub*.srt; do
+    [ -e "$file" ] || continue
+    base="$(basename "$file")"
+    case "$base" in
+      sub.*.srt) lang="${base#sub.}"; lang="${lang%.srt}" ;;
+      *) lang="ar" ;;
+    esac
+    if [ ! -e "$JOB_DIR/sub_legacy.$lang.srt" ]; then
+      link_or_copy "$file" "$JOB_DIR/sub_legacy.$lang.srt" && adopted=$((adopted + 1))
+      log "Diadopsi: $base sebagai transkrip $lang"
+    fi
+  done
+  [ "$adopted" -gt 0 ] || log "Tidak ada yang perlu diadopsi; folder job ini sudah punya semuanya."
+}
+
+ensure_title() {
+  [ -n "$BASE_NAME" ] && return 0
+  if [ ! -s "$JOB_DIR/title.txt" ]; then
+    if [ ! -s "$JOB_DIR/info.json" ] && [ "$METADATA_ONLY" -eq 0 ] && [ "$RESEND_METADATA" -eq 0 ]; then
+      stage info "Membaca info video" "Judul dan ukuran"
+      fetch_info "$JOB_DIR/info.json" || true
+    fi
+    python3 - "$JOB_DIR/info.json" > "$JOB_DIR/title.txt" <<'PY'
+import json, re, sys, unicodedata
+try:
+    title = str(json.load(open(sys.argv[1], encoding="utf-8")).get("title") or "")
+except Exception:
+    title = ""
+title = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|]', " ", title)
+title = " ".join(title.split()).strip(" .")
+if len(title) > 80:
+    cut = title[:80]
+    if " " in cut[50:]:
+        cut = cut.rsplit(" ", 1)[0]
+    else:
+        # Judul Arab satu kata panjang: jangan berhenti sebelum tanda baca
+        # gabungan atau di tengah sambungan ZWJ.
+        end = 80
+        while end > 0 and (unicodedata.combining(title[end]) or title[end - 1] in "\u200d\u200c"):
+            end -= 1
+        cut = title[:end]
+    title = cut.strip(" .")
+print(title or "film-arab")
+PY
+  fi
+  SAFE_TITLE="$(cat "$JOB_DIR/title.txt")"
+  # ID ikut di nama: dua film berjudul sama tidak boleh saling menimpa.
+  BASE_NAME="$SAFE_TITLE [$VIDEO_ID]"
+  # Satu folder per video, bukan rata.  Nama judulnya sudah dibersihkan dari
+  # karakter terlarang exFAT/FAT32, dibatasi 80 karakter, dan tidak berakhir
+  # titik atau spasi; ID videonya mencegah folder bentrok.  TerClipper dan
+  # TerUpload membaca kontrak folder yang sama ini.
+  OUT_DIR="$OUT_ROOT/$BASE_NAME"
+  if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ] || [ "$RESEND_RESULT" -eq 1 ]; then
+    # Sesudah pindah SD, done.json menunjuk folder di kartu SD.  Metadata
+    # harus lahir di sana, bukan menghidupkan lagi folder Downloads kosong.
+    local recorded
+    recorded="$(python3 "$SCRIPT_DIR/tt_status.py" --print-result-folder "$JOB_DIR" 2>/dev/null || true)"
+    [ -n "$recorded" ] && OUT_DIR="$recorded"
+  fi
+  mkdir -p "$OUT_DIR" || die "Tidak bisa membuat folder hasil $OUT_DIR."
+  read_info_dims
+}
+
+read_info_dims() {
+  [ -s "$JOB_DIR/info.json" ] || return 0
+  INFO_WIDTH="$(info_value "$JOB_DIR/info.json" width || true)"
+  INFO_HEIGHT="$(info_value "$JOB_DIR/info.json" height || true)"
+  case "$INFO_WIDTH$INFO_HEIGHT" in ''|*[!0-9]*) INFO_WIDTH=""; INFO_HEIGHT="" ;; esac
+}
+
+dims_args() {
+  read_info_dims
+  if [ -n "$INFO_WIDTH" ] && [ -n "$INFO_HEIGHT" ]; then
+    printf '%s\n' --width "$INFO_WIDTH" --height "$INFO_HEIGHT"
+  fi
+}
+
+valid_srt() {
+  [ -s "$1" ] && python3 "$SCRIPT_DIR/tt_subtitles.py" --input "$1" --check >/dev/null 2>&1
+}
+
+valid_media() {  # $1 file, $2 video|audio
+  [ -s "$1" ] || return 1
+  local kind
+  kind="$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$1" 2>/dev/null || true)"
+  case "$kind" in *"$2"*) ;; *) return 1 ;; esac
+  local dur
+  dur="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null || true)"
+  awk -v d="${dur:-0}" 'BEGIN {exit !(d > 0)}' 
+}
+
+check_space() {  # $1 folder, $2 MB yang diperkirakan, $3 untuk apa
+  local free_mb
+  free_mb="$(df -Pk "$1" | awk 'NR==2 {printf "%d", $4/1024}')"
+  [ -n "$free_mb" ] || return 0
+  if [ "$free_mb" -lt "$2" ]; then
+    die "Ruang kosong tidak cukup untuk $3: tersedia $free_mb MB, diperkirakan perlu $2 MB. Bersihkan job yang sudah selesai dari aplikasi atau hapus berkas besar, lalu jalankan lagi — job ini akan melanjutkan, bukan mengulang."
+  fi
+  log "Ruang kosong $free_mb MB, diperkirakan perlu $2 MB untuk $3."
+}
+
+file_mb() { awk -v b="$(wc -c < "$1")" 'BEGIN {printf "%d", b/1048576 + 1}'; }
+
+estimated_video_mb() {
+  local duration=""
+  [ -s "$JOB_DIR/info.json" ] && duration="$(info_value "$JOB_DIR/info.json" duration || true)"
+  awk -v d="${duration:-0}" -v h="$MAX_HEIGHT" 'BEGIN {
+    if (d <= 0) { print 400; exit }
+    rate = (h >= 1080) ? 1.8 : 0.9
+    need = d * rate + 200
+    print (need < 250) ? 250 : int(need)
+  }'
+}
+
+# ------------------------------------------------------------------------------
+# Progress nyata dari yt-dlp dan ffmpeg, ditahan supaya tidak membanjiri
+# ------------------------------------------------------------------------------
+
+run_ytdlp() {  # $1 stage, $2 label, sisanya perintah
+  local stage_name="$1" label="$2"; shift 2
+  "$@" 2>&1 | {
+    last=0
+    while IFS= read -r line; do
+      case "$line" in
+        TTDL*)
+          percent="$(printf '%s' "$line" | awk '{gsub(/%/, "", $2); print $2}')"
+          case "$percent" in ''|*[!0-9.]*) continue ;; esac
+          now="$(date +%s)"
+          if [ $((now - last)) -ge 3 ] || [ "$percent" = "100.0" ]; then
+            last="$now"
+            send_status running "$stage_name" "$label" "Terunduh $percent%" "" "" "$percent"
+          fi ;;
+        *) printf '%s\n' "$line" >&2 ;;
+      esac
+    done
+  }
+  return "${PIPESTATUS[0]}"
+}
+
+run_ffmpeg() {  # $1 stage, $2 label, $3 durasi detik, sisanya perintah
+  local stage_name="$1" label="$2" duration="$3"; shift 3
+  "$@" | {
+    last=0
+    while IFS='=' read -r key value; do
+      case "$key" in
+        out_time_ms)
+          case "$value" in ''|*[!0-9]*) continue ;; esac
+          [ -n "$duration" ] || continue
+          now="$(date +%s)"
+          [ $((now - last)) -ge 3 ] || continue
+          last="$now"
+          # Nama kuncinya menipu: out_time_ms ffmpeg berisi mikrodetik.
+          percent="$(awk -v t="$value" -v d="$duration" 'BEGIN {
+            p = (d > 0) ? t / 1000000 / d * 100 : 0
+            if (p > 100) p = 100
+            printf "%.1f", p }')"
+          send_status running "$stage_name" "$label" "$percent% selesai" "" "" "$percent" ;;
+        progress)
+          [ "$value" = "end" ] && send_status running "$stage_name" "$label" "Selesai" "" "" 100 ;;
+      esac
+    done
+  }
+  return "${PIPESTATUS[0]}"
+}
+
+media_duration() {
+  ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------------------
+# Subtitle: manual dulu, lalu otomatis per kata, lalu SRT bergulir
+# ------------------------------------------------------------------------------
+
+attempt_subtitle() {  # $1 awalan, $2 bahasa, sisanya pilihan yt-dlp
+  local prefix="$1" lang="$2"; shift 2
+  log "Mencoba subtitle $lang ($prefix)…"
+  yt-dlp --skip-download --ignore-no-formats-error --no-playlist \
+    --sleep-requests 1 --sleep-subtitles 2 "${COOKIES_ARGS[@]}" "$@" \
+    --sub-langs "$lang" --write-info-json \
+    -o "$JOB_DIR/$prefix.%(ext)s" "$URL" >&2
+  local code=$?
+  if [ -s "$JOB_DIR/$prefix.info.json" ]; then
+    [ -s "$JOB_DIR/info.json" ] || mv "$JOB_DIR/$prefix.info.json" "$JOB_DIR/info.json"
+    rm -f "$JOB_DIR/$prefix.info.json"
+  fi
+  # yt-dlp bisa keluar dengan error padahal file yang dibutuhkan sudah
+  # tersimpan (satu format lain gagal, misalnya).  Yang menentukan filenya,
+  # bukan kode keluarnya, jadi pemanggil memeriksa file lebih dulu.
+  [ "$code" -ne 0 ] && log "yt-dlp keluar dengan kode $code; memeriksa apakah subtitlenya tetap tersimpan."
+  return 0
+}
+
+find_existing_subtitle() {
+  local lang
+  local langs=(); IFS=',' read -r -a langs <<< "${SUB_LANGS// /}"
+  for lang in "${langs[@]}"; do
+    if [ -s "$JOB_DIR/sub_manual.$lang.srt" ]; then
+      SUB_RAW="$JOB_DIR/sub_manual.$lang.srt"; SUB_KIND=manual; SUB_LANG_USED="$lang"; return 0; fi
+  done
+  for lang in "${langs[@]}"; do
+    if [ -s "$JOB_DIR/sub_auto.$lang.json3" ]; then
+      SUB_RAW="$JOB_DIR/sub_auto.$lang.json3"; SUB_KIND=json3; SUB_LANG_USED="$lang"; return 0; fi
+  done
+  for lang in "${langs[@]}"; do
+    if [ -s "$JOB_DIR/sub_auto_srt.$lang.srt" ]; then
+      SUB_RAW="$JOB_DIR/sub_auto_srt.$lang.srt"; SUB_KIND=auto-srt; SUB_LANG_USED="$lang"; return 0; fi
+  done
+  local file
+  for file in "$JOB_DIR"/sub_legacy.*.srt; do
+    [ -s "$file" ] || continue
+    SUB_RAW="$file"; SUB_KIND=auto-srt
+    SUB_LANG_USED="$(basename "$file")"; SUB_LANG_USED="${SUB_LANG_USED#sub_legacy.}"
+    SUB_LANG_USED="${SUB_LANG_USED%.srt}"; return 0
+  done
+  return 1
+}
+
+fetch_subtitle() {
+  if valid_srt "$JOB_DIR/cleaned.srt" && [ -s "$JOB_DIR/subtitle_lang.txt" ]; then
+    SUB_LANG_USED="$(cat "$JOB_DIR/subtitle_lang.txt")"
+    SUB_KIND="$(cat "$JOB_DIR/subtitle_kind.txt" 2>/dev/null || echo auto-srt)"
+    log "Transkrip bersih sudah ada ($SUB_LANG_USED, $SUB_KIND); tidak diminta ulang ke YouTube."
+    return 0
+  fi
+
+  stage subtitle "Mengambil transkrip Arab" "Bahasa $SUB_LANGS, sebelum video diunduh"
+  if ! find_existing_subtitle; then
+    local langs=() lang
+    IFS=',' read -r -a langs <<< "${SUB_LANGS// /}"
+    # Satu bahasa sekali jalan, berhenti di yang pertama berhasil.  Meminta
+    # semuanya sekaligus adalah cara tercepat kena batas laju.
+    for lang in "${langs[@]}"; do
+      attempt_subtitle sub_manual "$lang" --write-subs \
+        --sub-format "srt/vtt/best" --convert-subs srt
+      if [ -s "$JOB_DIR/sub_manual.$lang.srt" ]; then
+        SUB_RAW="$JOB_DIR/sub_manual.$lang.srt"; SUB_KIND=manual; SUB_LANG_USED="$lang"; break
+      fi
+    done
+    if [ -z "$SUB_RAW" ]; then
+      for lang in "${langs[@]}"; do
+        # json3 membawa waktu per kata, jadi cue-nya bisa dipotong mengikuti
+        # ucapan.  Ini jauh lebih baik daripada SRT otomatis yang bergulir.
+        attempt_subtitle sub_auto "$lang" --write-auto-subs --sub-format json3
+        if [ -s "$JOB_DIR/sub_auto.$lang.json3" ]; then
+          SUB_RAW="$JOB_DIR/sub_auto.$lang.json3"; SUB_KIND=json3; SUB_LANG_USED="$lang"; break
+        fi
+      done
+    fi
+    if [ -z "$SUB_RAW" ]; then
+      for lang in "${langs[@]}"; do
+        attempt_subtitle sub_auto_srt "$lang" --write-auto-subs \
+          --sub-format "srt/vtt/best" --convert-subs srt
+        if [ -s "$JOB_DIR/sub_auto_srt.$lang.srt" ]; then
+          SUB_RAW="$JOB_DIR/sub_auto_srt.$lang.srt"; SUB_KIND=auto-srt; SUB_LANG_USED="$lang"; break
+        fi
+      done
+    fi
+  else
+    log "Transkrip mentah sudah ada di folder job: $(basename "$SUB_RAW")"
+  fi
+
+  if [ -z "$SUB_RAW" ]; then
+    die "Transkrip $SUB_LANGS tidak tersedia untuk video ini, atau YouTube sedang membatasi permintaan subtitle (429). Video belum diunduh, jadi tidak ada kuota besar yang terbuang. Tunggu beberapa menit lalu jalankan lagi, atau taruh cookies.txt di folder home Termux kalau pembatasannya berulang."
+  fi
+
+  stage clean "Membersihkan timing transkrip" "$SUB_LANG_USED ($SUB_KIND)"
+  local extra=(); mapfile -t extra < <(dims_args)
+  python3 "$SCRIPT_DIR/tt_subtitles.py" --input "$SUB_RAW" \
+    --output "$JOB_DIR/cleaned.srt" --kind "$SUB_KIND" "${extra[@]}" >&2 \
+    || die "Transkrip $SUB_LANG_USED tidak bisa dibersihkan. File mentahnya ada di $SUB_RAW untuk diperiksa."
+  printf '%s' "$SUB_LANG_USED" > "$JOB_DIR/subtitle_lang.txt"
+  printf '%s' "$SUB_KIND" > "$JOB_DIR/subtitle_kind.txt"
+}
+
+# ------------------------------------------------------------------------------
+# Terjemahan dan unduhan
+# ------------------------------------------------------------------------------
+
+read_ai_summary() {
+  local line
+  # Errornya lewat variabel, bukan stdout: pemanggil yang memakai $(...)
+  # akan menjalankan fungsi ini di subshell dan kehilangan variabelnya.
+  AI_SUMMARY_ERROR=""
+  line="$(python3 "$SCRIPT_DIR/tt_status.py" --ai-summary 2>&1)" || { AI_SUMMARY_ERROR="$line"; return 1; }
+  local provider key_present source
+  IFS="$(printf '\t')" read -r provider AI_PROVIDER_NAME AI_MODEL key_present source <<< "$line"
+  AI_KEY_PRESENT="$key_present"
+}
+
+require_api_key() {
+  valid_srt "$JOB_DIR/translated.id.srt" && return 0
+  if ! read_ai_summary; then die "${AI_SUMMARY_ERROR:-Sakelar AI bersama tidak bisa dibaca.}"; fi
+  [ "${AI_KEY_PRESENT:-0}" = "1" ] || die "API key $AI_PROVIDER_NAME belum ada di Termux, jadi tidak ada yang diunduh dulu. Isi key-nya di Pengaturan TermuxTube lalu sinkronkan, atau pindah penyedia lewat sakelar AI di TerIntegrasi kalau key lain yang kamu punya."
+}
+
+translate_subtitle() {
+  if valid_srt "$JOB_DIR/translated.id.srt"; then
+    log "Terjemahan sudah lengkap di folder job; API tidak dipanggil lagi."
+    return 0
+  fi
+  [ -n "$AI_MODEL" ] || read_ai_summary || true
+  stage translate "Menerjemahkan subtitle" "${AI_PROVIDER_NAME:-AI bersama}/${AI_MODEL:-model sakelar}, batch $BATCH_SIZE"
+  local extra=(); mapfile -t extra < <(dims_args)
+  local args=(--input "$JOB_DIR/cleaned.srt" --output "$JOB_DIR/translated.id.srt"
+              --batch-size "$BATCH_SIZE"
+              --checkpoint "$JOB_DIR/translation_checkpoint.json"
+              --app-package "$APP_PACKAGE" --job-id "${JOB_ID:-$VIDEO_ID}"
+              --status-file "$STATUS_FILE")
+  [ "$NO_CONDENSE" -eq 1 ] && args+=(--no-condense)
+  if ! python3 "$SCRIPT_DIR/translate_ai.py" "${args[@]}" "${extra[@]}" >&2; then
+    exit 1   # translate_ai sudah mengirim sebab persisnya; trap meneruskannya
+  fi
+  valid_srt "$JOB_DIR/translated.id.srt" || die "Terjemahan selesai tanpa file yang valid."
+}
+
+find_source_video() {
+  local ext
+  for ext in mp4 mkv webm mov; do
+    if valid_media "$JOB_DIR/source.$ext" video; then
+      SOURCE_VIDEO="$JOB_DIR/source.$ext"; return 0
+    fi
+  done
+  return 1
+}
+
+download_video() {
+  if find_source_video; then
+    log "Video sudah ada dan valid ($(basename "$SOURCE_VIDEO"), $(file_mb "$SOURCE_VIDEO") MB); tidak diunduh ulang."
+    return 0
+  fi
+  stage download "Mengunduh video" "Maksimal ${MAX_HEIGHT}p"
+  local est; est="$(estimated_video_mb)"
+  check_space "$JOB_DIR" "$est" "mengunduh video ${MAX_HEIGHT}p"
+  local info_args=()
+  [ -s "$JOB_DIR/info.json" ] || info_args=(--write-info-json)
+  run_ytdlp download "Mengunduh video" yt-dlp \
+    -f "bv*[height<=$MAX_HEIGHT][ext=mp4]+ba[ext=m4a]/bv*[height<=$MAX_HEIGHT]+ba/b[height<=$MAX_HEIGHT]/b" \
+    --merge-output-format mp4 --continue --no-playlist --sleep-requests 1 \
+    --newline --progress-template 'download:TTDL %(progress._percent_str)s' \
+    "${COOKIES_ARGS[@]}" "${info_args[@]}" \
+    -o "$JOB_DIR/source.%(ext)s" "$URL"
+  local code=$?
+  if [ -s "$JOB_DIR/source.info.json" ]; then
+    [ -s "$JOB_DIR/info.json" ] || mv "$JOB_DIR/source.info.json" "$JOB_DIR/info.json"
+    rm -f "$JOB_DIR/source.info.json"
+  fi
+  find_source_video || die "Unduhan video gagal (kode $code). Berkas sebagian dipertahankan, jadi menjalankan job ini lagi akan meneruskan unduhannya, bukan memulai dari nol."
+}
+
+download_audio() {
+  if valid_media "$JOB_DIR/audio.mp3" audio; then
+    log "Audio sudah ada; tidak diunduh ulang."
+    return 0
+  fi
+  stage download "Mengunduh audio" "MP3 kualitas terbaik yang tersedia"
+  check_space "$JOB_DIR" 300 "mengunduh audio"
+  local info_args=()
+  [ -s "$JOB_DIR/info.json" ] || info_args=(--write-info-json)
+  run_ytdlp download "Mengunduh audio" yt-dlp \
+    -x --audio-format mp3 --audio-quality 0 --continue --no-playlist \
+    --sleep-requests 1 --newline \
+    --progress-template 'download:TTDL %(progress._percent_str)s' \
+    "${COOKIES_ARGS[@]}" "${info_args[@]}" -o "$JOB_DIR/audio.%(ext)s" "$URL"
+  local code=$?
+  if [ -s "$JOB_DIR/audio.info.json" ]; then
+    [ -s "$JOB_DIR/info.json" ] || mv "$JOB_DIR/audio.info.json" "$JOB_DIR/info.json"
+    rm -f "$JOB_DIR/audio.info.json"
+  fi
+  if [ -s "$JOB_DIR/audio.info.json" ]; then
+    [ -s "$JOB_DIR/info.json" ] || mv "$JOB_DIR/audio.info.json" "$JOB_DIR/info.json"
+    rm -f "$JOB_DIR/audio.info.json"
+  fi
+  valid_media "$JOB_DIR/audio.mp3" audio || die "Unduhan audio gagal (kode $code)."
+}
+
+# ------------------------------------------------------------------------------
+# Hasil akhir
+# ------------------------------------------------------------------------------
+
+escape_ffmpeg_path() {
+  printf '%s' "$1" | sed "s/\\\\/\\\\\\\\/g; s/:/\\\\:/g; s/'/\\\\'/g"
+}
+
+copy_one() {  # $1 sumber $2 nama
+  local label="Menyimpan hasil"
+  [ "$STORAGE_KIND" = "sd" ] && label="Menyimpan ke kartu SD"
+  stage save "$label" "$2"
+  python3 "$SCRIPT_DIR/tt_status.py" --copy-file "$1" "$OUT_DIR/$2" \
+      --fstype "$STORAGE_FSTYPE" --app-package "$APP_PACKAGE" \
+      --job-id "${JOB_ID:-$VIDEO_ID}" --status-file "$STATUS_FILE" \
+      --stage save --label "$label" --title "$SAFE_TITLE" 2>&1
+}
+
+copy_output() {  # $1 sumber, $2 nama di folder hasil
+  local err
+  err="$(copy_one "$1" "$2")" || die "${err:-Tidak bisa menulis $OUT_DIR/$2.} Folder kerja $JOB_DIR tetap utuh."
+  OUTPUT_SOURCES+=("$1"); OUTPUT_NAMES+=("$2")
+  OUTPUTS+=("$OUT_DIR/$2")
+}
+
+make_ass() {
+  stage ass "Menata subtitle ASS" "Gaya $SUB_STYLE, font $FONT_NAME"
+  python3 "$SCRIPT_DIR/srt_to_ass.py" --input "$JOB_DIR/translated.id.srt" \
+    --output "$JOB_DIR/styled.ass" --style "$SUB_STYLE" --font "$FONT_NAME" \
+    --video "$SOURCE_VIDEO" >&2 \
+    || die "Konversi ASS gagal. Terjemahan SRT-nya aman di folder job."
+}
+
+make_softsub() {
+  stage mux "Menggabungkan softsub MKV" "ASS bergaya + SRT Indonesia, tanpa encode ulang"
+  check_space "$OUT_DIR" $(( $(file_mb "$SOURCE_VIDEO") + 150 )) "menulis MKV hasil"
+  local attach=()
+  if [ -f "$FONTS_DIR/Montserrat.ttf" ]; then
+    attach=(-attach "$FONTS_DIR/Montserrat.ttf"
+            -metadata:s:t mimetype=application/x-truetype-font
+            -metadata:s:t filename=Montserrat.ttf)
+  else
+    log "Font Montserrat tidak ada di $FONTS_DIR, jadi MKV dibuat tanpa font terlampir dan pemutar akan memakai font bawaannya."
+  fi
+  local tmp="$JOB_DIR/final.mkv"
+  # -metadata:s:s:0, bukan s:0: yang terakhir itu stream pertama, yaitu videonya.
+  run_ffmpeg mux "Menggabungkan softsub MKV" "$(media_duration "$SOURCE_VIDEO")" \
+    ffmpeg -y -i "$SOURCE_VIDEO" -i "$JOB_DIR/styled.ass" \
+    -i "$JOB_DIR/translated.id.srt" \
+    -map 0:v:0 -map "0:a?" -map 1:0 -map 2:0 -c copy \
+    -metadata:s:s:0 language=ind -metadata:s:s:0 "title=Indonesia (ASS bergaya)" \
+    -metadata:s:s:1 language=ind -metadata:s:s:1 "title=Indonesia (SRT)" \
+    -disposition:s:0 default -disposition:s:1 0 \
+    "${attach[@]}" -progress pipe:1 -nostats "$tmp"
+  [ -s "$tmp" ] || die "Penggabungan MKV gagal. Video dan subtitle-nya aman di folder job, jadi percobaan berikutnya hanya mengulang langkah ini."
+  copy_output "$tmp" "$BASE_NAME.mkv"
+  rm -f "$tmp"
+}
+
+make_hardsub() {
+  stage encode "Membakar hardsub" "Maksimal ${MAX_HEIGHT}p, veryfast. Ini langkah paling lama."
+  check_space "$OUT_DIR" $(( $(file_mb "$SOURCE_VIDEO") + 300 )) "menulis hardsub"
+  local tmp="$JOB_DIR/final.hardsub.mp4"
+  local filter
+  filter="scale=-2:'trunc(min($MAX_HEIGHT,ih)/2)*2':flags=lanczos,ass='$(escape_ffmpeg_path "$JOB_DIR/styled.ass")':fontsdir='$(escape_ffmpeg_path "$FONTS_DIR")'"
+  run_ffmpeg encode "Membakar hardsub" "$(media_duration "$SOURCE_VIDEO")" \
+    ffmpeg -y -i "$SOURCE_VIDEO" -vf "$filter" \
+    -c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 160k \
+    -movflags +faststart -progress pipe:1 -nostats "$tmp"
+  [ -s "$tmp" ] || die "Encode hardsub gagal. Video dan subtitle-nya aman di folder job."
+  copy_output "$tmp" "$BASE_NAME.hardsub.mp4"
+  rm -f "$tmp"
+}
+
+# ------------------------------------------------------------------------------
+# Metadata: tiga judul, deskripsi, hashtag.  Teks siap salin, bukan unggahan.
+# ------------------------------------------------------------------------------
+
+# run_metadata OUTPUT_KIND [pilihan tambahan untuk make_metadata.py]
+run_metadata() {
+  local kind="$1"; shift
+  # Berkas sumber memberi durasi dan orientasi yang sebenarnya, termasuk
+  # rotasi.  Kalau tidak ada (mode subtitle saja, misalnya), make_metadata
+  # memakai info.json job, dan #shorts tidak ditebak dari data yang kurang.
+  [ -n "$SOURCE_VIDEO" ] || find_source_video || true
+  local args=(--subtitle "$JOB_DIR/translated.id.srt"
+              --source-url "$URL" --video-id "$VIDEO_ID"
+              --job-id "${JOB_ID:-$VIDEO_ID}" --app-package "$APP_PACKAGE"
+              --original-title "$SAFE_TITLE"
+              --info-json "$JOB_DIR/info.json"
+              --done-json "$JOB_DIR/done.json"
+              --output-kind "$kind"
+              --out-json "$OUT_DIR/$BASE_NAME.metadata.json"
+              --out-txt "$OUT_DIR/$BASE_NAME.metadata.txt"
+              --job-json "$JOB_DIR/metadata.json"
+              --status-file "$STATUS_FILE")
+  [ -n "$METADATA_JOB_ID" ] && args+=(--metadata-job-id "$METADATA_JOB_ID")
+  if [ -n "$METADATA_JOB_ID" ]; then args+=(--parent-job-id "$JOB_ID")
+  elif [ -n "$PARENT_JOB_ID" ]; then args+=(--parent-job-id "$PARENT_JOB_ID"); fi
+  local produced
+  for produced in "${OUTPUTS[@]}"; do args+=(--result-output "$produced"); done
+  [ -n "$SOURCE_VIDEO" ] && args+=(--video-file "$SOURCE_VIDEO")
+  python3 "$SCRIPT_DIR/make_metadata.py" "${args[@]}" "$@" >&2
+}
+
+# Langkah pilihan di dalam job biasa.  Kegagalan apa pun di sini dicatat dan
+# dikabarkan ke aplikasi sebagai metadata yang gagal, tapi film yang sudah
+# selesai tetap selesai: done.json tetap ditulis dan kode keluar tetap 0.
+maybe_make_metadata() {  # $1 softsub-mkv|hardsub-mp4|subtitle
+  [ "$WANT_METADATA" -eq 1 ] || return 0
+  if [ ! -f "$SCRIPT_DIR/make_metadata.py" ]; then
+    log "Metadata dilewati: make_metadata.py belum ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi, lalu buat metadatanya dari subtitle yang sudah ada."
+    return 0
+  fi
+  stage metadata "Membuat judul dan deskripsi" "Tiga judul Indonesia, deskripsi siap salin, dan hashtag"
+  # ID metadatanya sendiri, filmnya jadi induknya: gagalnya tercatat di
+  # TerIntegrasi saat itu juga tanpa menjatuhkan film yang sudah selesai.
+  METADATA_JOB_ID="$JOB_ID-metadata-$$-$(date +%s)"
+  if run_metadata "$1"; then
+    [ -f "$OUT_DIR/$BASE_NAME.metadata.json" ] && OUTPUTS+=("$OUT_DIR/$BASE_NAME.metadata.json")
+    [ -f "$OUT_DIR/$BASE_NAME.metadata.txt" ] && OUTPUTS+=("$OUT_DIR/$BASE_NAME.metadata.txt")
+    log "Metadata tersimpan di samping hasilnya: $BASE_NAME.metadata.txt"
+  else
+    log "Metadata gagal dibuat, tapi hasil utamanya sudah selesai dan tidak terpengaruh. Sebabnya dikirim ke aplikasi; metadata bisa dibuat ulang nanti dari subtitle yang sudah ada, tanpa mengunduh filmnya lagi."
+  fi
+  METADATA_JOB_ID=""
+  return 0
+}
+
+note_metadata_skipped() {
+  [ "$WANT_METADATA" -eq 1 ] || return 0
+  log "Metadata dilewati: mode $MODE tidak menghasilkan subtitle Indonesia, padahal subtitle itulah bahan judul dan deskripsinya. Jalankan mode subtitle Indonesia atau mode film untuk tautan ini kalau metadatanya diinginkan."
+}
+
+# --metadata-only dan --resend-metadata.  Di sini metadata adalah satu-satunya
+# pekerjaan, jadi kegagalan memang jadi kode keluar nonzero -- tapi broadcast
+# gagalnya tetap dikirim lebih dulu oleh make_metadata.py, dan tidak ada
+# unduhan atau terjemahan yang terjadi di jalur ini.
+run_standalone_metadata() {
+  ensure_title
+  local label="Membuat judul dan deskripsi"
+  local extra=(--standalone)
+  if [ "$RESEND_METADATA" -eq 1 ]; then
+    label="Mengirim ulang metadata"
+    extra+=(--resend)
+    stage metadata "$label" "Dari metadata.json yang sudah ada, tanpa memanggil API"
+  else
+    stage metadata "$label" "Dari subtitle Indonesia yang sudah ada, tanpa unduhan"
+  fi
+  if run_metadata "" "${extra[@]}"; then
+    # Kabar selesainya sudah dikirim make_metadata.py sekali, lengkap
+    # dengan berkas hasilnya; mengirimnya lagi dari sini akan menggandakan
+    # catatan TerIntegrasi.
+    FINISHED=1
+    notify_done "TermuxTube: metadata selesai" "$SAFE_TITLE"
+    log "Metadata selesai untuk $SAFE_TITLE."
+    return 0
+  fi
+  # make_metadata sudah mengirim sebab persisnya (broadcast metadata dan
+  # status.json); trap meneruskannya tanpa menimpanya.
+  exit 1
+}
+
+finish() {
+  local summary="$1"
+  summary="$summary Foldernya: $OUT_DIR. Tombol Pindahkan ke kartu SD ada di aplikasi kalau kamu mau memindahkannya."
+  # Folder job tidak dibersihkan dari sini, bahkan tanpa --keep-tmp.  done.json
+  # di bawah adalah kontraknya: pembersih aplikasi hanya menghapus job yang
+  # punya penanda itu, dan sementara belum dihapus, meminta hardsub sesudah
+  # softsub tidak berarti mengunduh filmnya lagi.
+  rm -f "$JOB_DIR"/final.mkv "$JOB_DIR"/final.hardsub.mp4
+  if [ "$KEEP_TMP" -eq 1 ]; then
+    log "Folder job dipertahankan sesuai --keep-tmp: $JOB_DIR"
+  else
+    log "Folder job ditandai selesai; pembersih aplikasi boleh menghapus $JOB_DIR."
+  fi
+  local args=(--app-package "$APP_PACKAGE" --job-id "${JOB_ID:-$VIDEO_ID}"
+              --state done --stage done --label "Selesai" --message "$summary"
+              --percent 100 --status-file "$STATUS_FILE"
+              --done-file "$JOB_DIR/done.json" --video-id "$VIDEO_ID" --mode "$MODE"
+              --result-title "$SAFE_TITLE")
+  local output
+  for output in "${OUTPUTS[@]}"; do args+=(--output "$output"); done
+  python3 "$SCRIPT_DIR/tt_status.py" "${args[@]}" >/dev/null 2>&1 || true
+  FINISHED=1
+  notify_done "TermuxTube selesai" "$summary"
+  log "Selesai. $summary"
+  for output in "${OUTPUTS[@]}"; do log "  $output"; done
+}
+
+# ------------------------------------------------------------------------------
+# Jalannya job
+# ------------------------------------------------------------------------------
+
+check_prerequisites
+prepare_folders
+identify_video
+
+if [ "$RESEND_RESULT" -eq 1 ]; then
+  # Pekerjaan pilihan dengan ID sendiri: gagal menemukan path tidak
+  # mengubah nasib film yang sudah selesai di riwayat aplikasi.
+  python3 "$SCRIPT_DIR/tt_status.py" --resend-result "$JOB_DIR" \
+    --app-package "$APP_PACKAGE" --job-id "$JOB_ID" \
+    --parent-job-id "$PARENT_JOB_ID"
+  code=$?
+  FINISHED=1
+  exit "$code"
+fi
+
+if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ]; then
+  run_standalone_metadata
+  exit 0
+fi
+
+case "$MODE" in
+  1)
+    download_video
+    ensure_title
+    check_space "$OUT_DIR" $(( $(file_mb "$SOURCE_VIDEO") + 50 )) "menyalin video"
+    copy_output "$SOURCE_VIDEO" "$BASE_NAME.${SOURCE_VIDEO##*.}"
+    note_metadata_skipped
+    finish "$SAFE_TITLE tersimpan sebagai video."
+    ;;
+  2)
+    download_audio
+    ensure_title
+    copy_output "$JOB_DIR/audio.mp3" "$BASE_NAME.mp3"
+    note_metadata_skipped
+    finish "$SAFE_TITLE tersimpan sebagai MP3."
+    ;;
+  3)
+    fetch_subtitle
+    download_video
+    ensure_title
+    check_space "$OUT_DIR" $(( $(file_mb "$SOURCE_VIDEO") + 50 )) "menyalin video"
+    copy_output "$SOURCE_VIDEO" "$BASE_NAME.${SOURCE_VIDEO##*.}"
+    copy_output "$JOB_DIR/cleaned.srt" "$BASE_NAME.$SUB_LANG_USED.srt"
+    note_metadata_skipped
+    finish "$SAFE_TITLE tersimpan dengan transkrip $SUB_LANG_USED."
+    ;;
+  4|5)
+    require_api_key
+    fetch_subtitle
+    translate_subtitle
+    ensure_title
+    copy_output "$JOB_DIR/cleaned.srt" "$BASE_NAME.$SUB_LANG_USED.srt"
+    copy_output "$JOB_DIR/translated.id.srt" "$BASE_NAME.id.srt"
+    maybe_make_metadata subtitle
+    finish "Subtitle Indonesia $SAFE_TITLE selesai."
+    ;;
+  6)
+    require_api_key
+    fetch_subtitle
+    translate_subtitle
+    download_video
+    ensure_title
+    make_ass
+    if [ "$OUTPUT_KIND" = "hardsub" ]; then make_hardsub; else make_softsub; fi
+    copy_output "$JOB_DIR/cleaned.srt" "$BASE_NAME.$SUB_LANG_USED.srt"
+    copy_output "$JOB_DIR/translated.id.srt" "$BASE_NAME.id.srt"
+    copy_output "$JOB_DIR/styled.ass" "$BASE_NAME.id.ass"
+    if [ "$OUTPUT_KIND" = "hardsub" ]; then maybe_make_metadata hardsub-mp4
+    else maybe_make_metadata softsub-mkv; fi
+    finish "$SAFE_TITLE selesai dengan subtitle Indonesia ($OUTPUT_KIND)."
+    ;;
+esac

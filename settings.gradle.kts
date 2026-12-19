@@ -12,7 +12,9 @@ pluginManagement {
   }
 }
 
-plugins { id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0" }
+// Plugin foojay toolchain dibuang di v2.3.0: build ini tidak meminta
+// toolchain tertentu (CI memasang JDK sendiri), dan plugin itu membuat
+// build lokal gagal saat portal plugin tidak terjangkau.
 
 dependencyResolutionManagement {
   repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
