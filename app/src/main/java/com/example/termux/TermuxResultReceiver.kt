@@ -24,6 +24,14 @@ object JobEvents {
   fun emit(result: TermuxCommandResult) {
     _commandResults.tryEmit(result)
   }
+
+  private val _progress = MutableSharedFlow<Pair<JobProgressEvent, Long>>(extraBufferCapacity = 32)
+  val progress = _progress.asSharedFlow()
+  fun emitProgress(event: JobProgressEvent, receivedAt: Long) { _progress.tryEmit(event to receivedAt) }
+
+  private val _metadata = MutableSharedFlow<VideoMetadata>(extraBufferCapacity = 8)
+  val metadata = _metadata.asSharedFlow()
+  fun emitMetadata(metadata: VideoMetadata) { _metadata.tryEmit(metadata) }
 }
 
 /**
@@ -51,6 +59,9 @@ class TermuxResultReceiver : BroadcastReceiver() {
     JobEvents.emit(result)
 
     if (!result.isReadable) return
+    // Pekerjaan pilihan dan metadata tidak punya riwayat sendiri, dan kode
+    // keluarnya tidak boleh menyentuh riwayat film mana pun.
+    if (intent?.getStringExtra(EXTRA_JOB_KIND).orEmpty() in setOf("move", "result", "metadata")) return
 
     val pendingResult = goAsync()
     val appContext = context.applicationContext
@@ -81,6 +92,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
 
   companion object {
     const val EXTRA_JOB_ID = "com.example.termuxtube.JOB_ID"
+    const val EXTRA_JOB_KIND = "com.example.termuxtube.JOB_KIND"
 
     // TermuxConstants.TERMUX_APP.TERMUX_SERVICE di termux-shared.
     const val EXTRA_PLUGIN_RESULT_BUNDLE = "result"

@@ -10,7 +10,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import com.example.ui.components.Ter
+import com.example.ui.components.TerBackground
+import com.example.ui.components.TerLogo
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -243,46 +258,44 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
   }
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val useRail = maxWidth >= 600.dp
+    // Tab A9+ 5G: landscape rel kiri ramping, portrait navigasi bawah
+    // mengambang. Lebar saja tidak cukup, karena portrait tablet pun lebar.
+    val useRail = maxWidth > maxHeight && maxWidth >= 700.dp
+    TerBackground()
 
     Scaffold(
-      containerColor = MaterialTheme.colorScheme.background,
+      containerColor = Color.Transparent,
       contentWindowInsets = WindowInsets.safeDrawing,
       snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
       bottomBar = {
         if (!useRail) {
-          NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            windowInsets = WindowInsets.navigationBars,
-            tonalElevation = 0.dp,
-          ) {
-            TopDestinations.forEach { dest ->
-              val selected = currentRoute == dest.route
-              NavigationBarItem(
-                selected = selected,
-                onClick = { navigateTo(dest.route) },
-                icon = {
-                  Icon(
-                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+          Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+              contentAlignment = Alignment.Center) {
+            Row(
+              Modifier.widthIn(max = 520.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(32.dp)).background(Ter.Card)
+                .border(1.dp, Ter.Border, RoundedCornerShape(32.dp)).padding(6.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              TopDestinations.forEach { dest ->
+                val selected = currentRoute == dest.route
+                Column(
+                  Modifier.weight(1f).heightIn(min = 64.dp).clip(RoundedCornerShape(26.dp))
+                    .then(if (selected) Modifier.background(Ter.Gradient) else Modifier)
+                    .clickable { navigateTo(dest.route) }.testTag(dest.testTag)
+                    .padding(vertical = 8.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.Center,
+                ) {
+                  Icon(if (selected) dest.selectedIcon else dest.unselectedIcon,
                     contentDescription = stringResource(id = dest.labelRes),
-                  )
-                },
-                label = {
-                  Text(
-                    text = stringResource(id = dest.labelRes),
+                    tint = if (selected) Ter.OnGradient else Ter.Muted)
+                  Text(stringResource(id = dest.labelRes),
                     style = MaterialTheme.typography.labelMedium,
-                  )
-                },
-                colors =
-                  NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                  ),
-                modifier = Modifier.testTag(dest.testTag),
-              )
+                    color = if (selected) Ter.OnGradient else Ter.Muted)
+                }
+              }
             }
           }
         }
@@ -291,8 +304,9 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
       Row(modifier = Modifier.fillMaxSize()) {
         if (useRail) {
           NavigationRail(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            containerColor = Ter.Card,
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+            header = { TerLogo(Modifier.size(56.dp).padding(vertical = 4.dp)) },
           ) {
             TopDestinations.forEach { dest ->
               val selected = currentRoute == dest.route
@@ -308,9 +322,9 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 label = { Text(text = stringResource(id = dest.labelRes)) },
                 colors =
                   NavigationRailItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = Ter.OnGradient,
+                    selectedTextColor = Ter.Lime,
+                    indicatorColor = Ter.Lime,
                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                   ),
@@ -360,6 +374,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 onOpenFDroid = openFDroid,
                 onOpenSettings = { navigateTo(ROUTE_SETTINGS) },
                 onCopyText = copyText,
+                jobHistory = jobHistory,
                 contentPadding = innerPadding,
               )
             }
@@ -403,6 +418,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 },
                 onCleanTempFolder = viewModel::cleanTempFolder,
                 onMoveToSd = viewModel::moveResultToSd,
+                onResendResult = { record -> viewModel.resendResult(record); navigateTo(ROUTE_HOME) },
                 onDeployScripts = viewModel::deployBackendScripts,
                 onRerunJob = { record ->
                   viewModel.rerunJob(record)

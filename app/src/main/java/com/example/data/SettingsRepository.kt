@@ -14,9 +14,10 @@ import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.JobRecord
 import com.example.model.JobStatus
 import com.example.model.ModelConfig
-import com.example.model.OutputLocation
 import com.example.model.OutputMode
 import com.example.model.UserSettings
+import com.example.termux.JobProgressEvent
+import com.example.termux.JobProgressParser
 import com.example.termux.VideoMetadata
 import com.example.termux.VideoMetadataParser
 import kotlinx.coroutines.flow.Flow
@@ -61,7 +62,7 @@ class SettingsRepository(private val context: Context) {
     val LAST_METADATA_JSON = stringPreferencesKey("last_metadata_json")
     val LAST_METADATA_FAILURE_JSON = stringPreferencesKey("last_metadata_failure_json")
     val SELECTED_TITLE_INDEX = intPreferencesKey("selected_title_index")
-    val OUTPUT_LOCATION = stringPreferencesKey("output_location")
+    val LAST_PROGRESS_JSON = stringPreferencesKey("last_progress_json")
   }
 
   val settingsFlow: Flow<UserSettings> =
@@ -81,7 +82,6 @@ class SettingsRepository(private val context: Context) {
         // Belum pernah dipilih berarti menyala; sesudah itu pilihan tersimpan
         // yang menang, termasuk kalau pengguna mematikannya.
         wantMetadata = prefs[Keys.WANT_METADATA] ?: true,
-        outputLocation = OutputLocation.fromId(prefs[Keys.OUTPUT_LOCATION]),
       )
     }
 
@@ -139,7 +139,6 @@ class SettingsRepository(private val context: Context) {
           it.isNotEmpty() && !ModelConfig.isRetiredModel(it)
         } ?: ModelConfig.GEMINI_FALLBACK_MODEL
       prefs[Keys.WANT_METADATA] = settings.wantMetadata
-      prefs[Keys.OUTPUT_LOCATION] = settings.outputLocation.id
     }
     return null
   }
@@ -148,9 +147,6 @@ class SettingsRepository(private val context: Context) {
     context.termuxTubeDataStore.edit { prefs -> prefs[Keys.RUN_IN_BACKGROUND] = enabled }
   }
 
-  suspend fun setOutputLocation(location: OutputLocation) {
-    context.termuxTubeDataStore.edit { prefs -> prefs[Keys.OUTPUT_LOCATION] = location.id }
-  }
 
   suspend fun setWantMetadata(enabled: Boolean) {
     context.termuxTubeDataStore.edit { prefs -> prefs[Keys.WANT_METADATA] = enabled }
@@ -262,6 +258,27 @@ class SettingsRepository(private val context: Context) {
           }
         )
     }
+  }
+
+  /**
+   * Kabar progress terakhir, disimpan penerima manifest. Inilah yang membuat
+   * kabar yang datang saat proses aplikasi mati tetap tampil saat dibuka
+   * lagi, lengkap dengan path hasilnya.
+   */
+  val lastProgressFlow: Flow<Pair<JobProgressEvent, Long>?> =
+    context.termuxTubeDataStore.data.map { prefs ->
+      prefs[Keys.LAST_PROGRESS_JSON]?.takeIf { it.isNotBlank() }
+        ?.let { JobProgressParser.decodeStored(it) }
+    }
+
+  suspend fun saveLastProgress(event: JobProgressEvent, receivedAtMillis: Long) {
+    context.termuxTubeDataStore.edit { prefs ->
+      prefs[Keys.LAST_PROGRESS_JSON] = JobProgressParser.encode(event, receivedAtMillis)
+    }
+  }
+
+  suspend fun clearLastProgress() {
+    context.termuxTubeDataStore.edit { it.remove(Keys.LAST_PROGRESS_JSON) }
   }
 
   suspend fun clearHistory() {

@@ -172,11 +172,17 @@ object TermuxRunner {
     }
 
 
-  fun runMoveToSd(context: Context, folder: String, jobId: String, title: String?,
-                  runInBackground: Boolean): TermuxLaunchResult {
+  /**
+   * Pindah SD adalah pekerjaan pilihan dengan ID-nya sendiri. [jobId] ID
+   * pemindahan ini, [parentJobId] filmnya: kartu SD yang tidak terpasang
+   * karena itu tidak bisa lagi menandai film selesai sebagai gagal, baik
+   * lewat broadcast maupun lewat pending intent hasil akhirnya.
+   */
+  fun runMoveToSd(context: Context, folder: String, jobId: String, parentJobId: String,
+                  title: String?, runInBackground: Boolean): TermuxLaunchResult {
     val args = buildList {
       addAll(listOf("--move-to-sd", folder, "--app-package", context.packageName,
-                    "--job-id", jobId))
+                    "--job-id", jobId, "--parent-job-id", parentJobId))
       title?.takeIf { it.isNotBlank() }?.let { addAll(listOf("--result-title", it)) }
     }
     return dispatchRunCommand(context = context, commandPath = TERMUX_OPENER,
@@ -185,7 +191,25 @@ object TermuxRunner {
       successMessage = "Termux memeriksa kartu SD lalu menyalin folder hasilnya. " +
         "Aslinya di Downloads baru dihapus sesudah salinannya terbukti utuh.",
       commandPreview = "~/bin/termux-url-opener --move-to-sd \"$folder\"",
-      pendingResultJobId = jobId)
+      pendingResultJobId = jobId, pendingJobKind = "move")
+  }
+
+  /**
+   * Minta ulang path hasil dari done.json, pasangan --resend-metadata.
+   * Untuk kabar selesai yang hilang sebelum v2.3.0 atau saat termux-am
+   * belum terpasang; tidak ada unduhan dan tidak ada API di jalur ini.
+   */
+  fun runResendResult(context: Context, url: String, jobId: String, parentJobId: String,
+                      runInBackground: Boolean): TermuxLaunchResult {
+    val args = listOf(url.trim(), "--resend-result", "--app-package", context.packageName,
+                      "--job-id", jobId, "--parent-job-id", parentJobId)
+    return dispatchRunCommand(context = context, commandPath = TERMUX_OPENER,
+      arguments = args.toTypedArray(), runInBackground = runInBackground,
+      successTitle = "Mencari Path Hasil",
+      successMessage = "Termux membaca done.json job ini lalu mengirim ulang path " +
+        "berkas hasilnya. Filmnya tidak diunduh lagi.",
+      commandPreview = "~/bin/termux-url-opener \"${url.trim()}\" --resend-result",
+      pendingResultJobId = jobId, pendingJobKind = "result")
   }
 
   fun buildAutomationCommandPreview(
@@ -244,7 +268,6 @@ object TermuxRunner {
     provider: AiProvider = AiProvider.GEMINI,
     model: String = "",
     fallbackModel: String = "",
-    outputLocation: com.example.model.OutputLocation = com.example.model.OutputLocation.SD_CARD,
   ): List<String> =
     buildList {
       add(url.trim())
@@ -276,10 +299,9 @@ object TermuxRunner {
     model: String,
     fallbackModel: String,
     runInBackground: Boolean,
-    outputLocation: com.example.model.OutputLocation = com.example.model.OutputLocation.SD_CARD,
   ): TermuxLaunchResult {
     val arguments =
-      metadataArguments(url, jobId, context.packageName, resendOnly = false, provider, model, fallbackModel, outputLocation)
+      metadataArguments(url, jobId, context.packageName, resendOnly = false, provider, model, fallbackModel)
     return dispatchRunCommand(
       context = context,
       commandPath = TERMUX_OPENER,
@@ -291,7 +313,7 @@ object TermuxRunner {
           "Filmnya tidak diunduh lagi dan subtitlenya tidak diterjemahkan ulang; " +
           "yang dipakai hanya satu panggilan AI.",
       commandPreview = metadataCommandPreview(arguments),
-      pendingResultJobId = jobId,
+      pendingResultJobId = jobId, pendingJobKind = "metadata",
     )
   }
 
@@ -300,9 +322,8 @@ object TermuxRunner {
     url: String,
     jobId: String,
     runInBackground: Boolean,
-    outputLocation: com.example.model.OutputLocation = com.example.model.OutputLocation.SD_CARD,
   ): TermuxLaunchResult {
-    val arguments = metadataArguments(url, jobId, context.packageName, resendOnly = true, outputLocation = outputLocation)
+    val arguments = metadataArguments(url, jobId, context.packageName, resendOnly = true)
     return dispatchRunCommand(
       context = context,
       commandPath = TERMUX_OPENER,
@@ -313,7 +334,7 @@ object TermuxRunner {
         "Termux mengirim ulang metadata yang sudah tersimpan untuk video ini. " +
           "Tidak ada API yang dipanggil, jadi ini tidak memakai kuota AI.",
       commandPreview = metadataCommandPreview(arguments),
-      pendingResultJobId = jobId,
+      pendingResultJobId = jobId, pendingJobKind = "metadata",
     )
   }
 
@@ -759,12 +780,13 @@ object TermuxRunner {
    * permintaannya harus unik per job supaya hasil job kedua tidak tertelan
    * pending intent job pertama.
    */
-  private fun resultPendingIntent(context: Context, jobId: String): PendingIntent {
+  private fun resultPendingIntent(context: Context, jobId: String, jobKind: String = ""): PendingIntent {
     val intent =
       Intent(context, TermuxResultReceiver::class.java).apply {
         action = context.packageName + ".TT_RESULT"
         data = Uri.parse("termuxtube://job/" + Uri.encode(jobId))
         putExtra(TermuxResultReceiver.EXTRA_JOB_ID, jobId)
+        putExtra(TermuxResultReceiver.EXTRA_JOB_KIND, jobKind)
       }
     val flags =
       PendingIntent.FLAG_ONE_SHOT or
@@ -781,6 +803,7 @@ object TermuxRunner {
     successMessage: String,
     commandPreview: String,
     pendingResultJobId: String? = null,
+    pendingJobKind: String = "",
   ): TermuxLaunchResult {
     val status = checkTermuxStatus(context)
     if (!status.isTermuxInstalled) {
@@ -810,7 +833,7 @@ object TermuxRunner {
         putExtra(EXTRA_BACKGROUND, runInBackground)
         putExtra(EXTRA_SESSION_ACTION, "0")
         if (pendingResultJobId != null) {
-          putExtra(EXTRA_PENDING_INTENT, resultPendingIntent(context, pendingResultJobId))
+          putExtra(EXTRA_PENDING_INTENT, resultPendingIntent(context, pendingResultJobId, pendingJobKind))
         }
       }
 

@@ -246,15 +246,10 @@ enum class OutputMode(
   ),
 }
 
-/** Lokasi hasil akhir. Kartu SD pilihan bawaannya, atas permintaan pengguna. */
-enum class OutputLocation(val id: String, val displayName: String) {
-  SD_CARD("sd", "Kartu SD"),
-  DOWNLOADS("downloads", "Downloads");
-
-  companion object {
-    fun fromId(id: String?): OutputLocation = entries.find { it.id == id } ?: SD_CARD
-  }
-}
+// Lokasi hasil tidak lagi pilihan di Beranda sejak v2.2.0: hasil selalu
+// selesai di folder per video di Downloads, dan pemindahan ke kartu SD
+// manual lewat tombol. Enum pilihannya dibuang di v2.3.0 supaya layar dan
+// kode tidak lagi menjanjikan pilihan yang tidak ada.
 
 /** Kualitas video yang boleh diminta ke skrip (--max-height). */
 val VideoQualityOptions = listOf(720, 1080)
@@ -342,7 +337,6 @@ data class UserSettings(
    * sekali pengguna mengubahnya, pilihan tersimpan itulah yang dipakai.
    */
   val wantMetadata: Boolean = true,
-  val outputLocation: OutputLocation = OutputLocation.SD_CARD,
 )
 
 /** Satu permintaan job yang utuh, supaya tanda tangan fungsi tidak membengkak. */
@@ -359,7 +353,6 @@ data class AutomationRequest(
   val maxHeight: Int,
   /** Kirim --metadata ke opener. Sudah disaring per mode oleh pemanggil. */
   val wantMetadata: Boolean = false,
-  val outputLocation: OutputLocation = OutputLocation.SD_CARD,
 )
 
 sealed class TermuxLaunchResult {
@@ -376,4 +369,27 @@ sealed class TermuxLaunchResult {
     val requiresPermission: Boolean = false,
     val requiresTermuxInstall: Boolean = false,
   ) : TermuxLaunchResult()
+}
+
+/**
+ * Persen keberhasilan dari riwayat sungguhan, rumus bersama keluarga Ter:
+ * pekerjaan selesai dibagi pekerjaan berakhir (selesai + gagal). Pekerjaan
+ * yang masih berjalan atau baru terkirim tidak masuk penyebut, dan satu id
+ * dihitung sekali. Penyebut nol berarti belum ada data, bukan 0%.
+ */
+data class SuccessStats(val done: Int, val failed: Int) {
+  val finished: Int get() = done + failed
+  val percent: Int?
+    get() = if (finished == 0) null else kotlin.math.round(done * 100.0 / finished).toInt()
+  val fraction: String get() = "$done dari $finished pekerjaan"
+
+  companion object {
+    fun from(history: List<JobRecord>): SuccessStats {
+      val byId = history.filter { it.id.isNotBlank() }.associateBy { it.id }.values
+      return SuccessStats(
+        done = byId.count { it.status == JobStatus.DONE },
+        failed = byId.count { it.status == JobStatus.FAILED },
+      )
+    }
+  }
 }

@@ -107,6 +107,23 @@ fun MetadataCard(
         }
       }
 
+      result.warnings.forEach { warning ->
+        Surface(shape = RoundedCornerShape(16.dp),
+          color = com.example.ui.components.Ter.Amber.copy(alpha = 0.12f),
+          border = BorderStroke(1.dp, com.example.ui.components.Ter.Amber.copy(alpha = 0.6f))) {
+          Text(warning, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(12.dp).testTag("metadata_warning"))
+        }
+      }
+      if (result.videoFile.isNotBlank() || result.folderName.isNotBlank()) {
+        Text(
+          listOf(result.folderName, result.videoFile, result.subtitleFile)
+            .filter { it.isNotBlank() }.joinToString(" • "),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+
       // Tiga judul, satu yang dipilih. Judul terpilih itulah yang ikut
       // tersalin di "Salin semua" dan di teks yang dibagikan.
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

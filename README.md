@@ -149,10 +149,55 @@ juga tidak mendapat tombol, karena aplikasi tidak pernah menyimpan path
 berkas persisnya dan tidak akan menebaknya dari judul; untuk hasil lama,
 buka TerClipper lalu tekan **Cari Hasil TermuxTube**.
 
-APK v2.2.0 tidak ikut sebagai berkas biner di branch ini, karena jalur
+APK v2.2.0 dan v2.3.0 tidak ikut sebagai berkas biner di branch ini, karena jalur
 unggahan yang tersedia hanya menerima berkas teks dan APK-nya melewati batas
 ukuran langsung. Pemilik repo bisa mengunggah APK-nya ke `releases/` lewat
 **Add file → Upload files**, atau melampirkannya ke GitHub Release.
+
+## v2.3.0: kabar yang tidak hilang, pindah SD yang tidak menjatuhkan film, rupa keluarga Ter
+
+**Pekerjaan pilihan punya identitasnya sendiri.** Memindahkan ke kartu SD,
+meminta ulang path hasil, dan langkah metadata sekarang berjalan dengan ID
+pekerjaan sendiri yang menunjuk film induknya. Aplikasi tidak pernah menulis
+status film dari kabar pekerjaan pilihan itu, jadi SD yang dicabut di tengah
+penyalinan meninggalkan filmnya tetap selesai, tombol TerClipper dan tombol
+SD tetap ada, dan sebab kegagalannya tampil apa adanya. Sesudah pindah
+berhasil, `done.json`, `status.json`, dan metadata ikut diperbarui ke folder
+SD dengan urutan berkas yang sama, jadi tidak ada lagi catatan yang menunjuk
+folder Downloads kosong.
+
+**Kabar Termux bisa dipulihkan.** Broadcast dikirim dengan `-p <paket>`
+supaya penerima di manifest benar-benar dibangunkan Android; penerima itu
+menyimpan kabarnya lebih dulu, jadi aplikasi yang mati di tengah pekerjaan
+memulihkan kabar terakhir saat dibuka lagi. Film selesai yang pathnya belum
+diketahui aplikasi mendapat tombol **Minta ulang path hasil**: skrip membaca
+`done.json` dan mengirim ulang path persisnya, tanpa unduhan dan tanpa API,
+dan berkas yang sudah hilang disebut hilang, bukan ditebak lokasinya.
+
+**Metadata mengikuti kontrak bersama keluarga Ter.** Skemanya tetap 1 dan
+perubahannya aditif: penulis menulis `schema_version` dan `version` yang sama,
+lalu `producer`, `video_file`, `subtitle_file`, dan `folder_name` hanya bila
+datanya memang diketahui. Berkas lama tanpa kolom baru tetap terbaca. BOM
+diterima, JSON rusak dan versi yang bentrok ditolak dengan sebab yang
+terlihat, versi yang lebih baru dibaca kolom yang dikenalnya plus peringatan,
+dan tipe yang salah menghasilkan peringatan di kartu metadata, bukan diam.
+
+**Rupanya satu keluarga dengan TerClipper dan TerUpload.** Hijau gelap, kartu
+kaca, gradasi limau ke toska, pil tersegmentasi untuk pilihan pendek, dan
+ikon keluarga yang sama dengan tombol putar sebagai pembeda TermuxTube. Di
+tablet, landscape memakai rel kiri dengan dua sampai tiga kolom, portrait
+memakai navigasi bawah mengambang. Cincin keberhasilan di Beranda dan Hasil
+hanya menghitung pekerjaan yang sudah berakhir dan selalu menampilkan
+pecahannya; sebelum ada pekerjaan berakhir, tulisannya "belum ada data",
+bukan 0%. Menghapus riwayat sekarang meminta konfirmasi lebih dulu dan
+menjelaskan bahwa berkas filmnya tidak disentuh.
+
+Tes penjaga baru membaca sisi lain sungguhan, jadi nilai yang terduplikat di
+Kotlin dan Python tidak bisa lagi bergeser diam-diam: aksi broadcast, versi
+aplikasi dan skrip, model bawaan dan cadangan, gaya subtitle, kualitas,
+bentuk hasil, penyedia, mode, dan preset batch. Kenaikan versi ke 2.3.0 tidak
+membatalkan checkpoint terjemahan, karena sidik jari checkpoint hanya isi
+transkripnya; itu dibuktikan tes, bukan diasumsikan.
 
 ## Batas yang perlu kamu tahu
 
@@ -163,12 +208,13 @@ ukuran langsung. Pemilik repo bisa mengunggah APK-nya ke `releases/` lewat
   dengar akan menghasilkan terjemahan yang ikut salah, sebersih apa pun
   pembersihannya. Nama tokoh dan sapaan juga bisa bergeser di film panjang,
   walaupun konteks dan glosarium membantu menahannya.
-- **Kabar progress butuh proses aplikasi yang hidup.** Broadcast dari Termux
-  diterima receiver yang didaftarkan saat aplikasi jalan. Kalau Android
-  mematikan prosesnya di tengah job, kabar per batch hilang, tetapi hasil
-  akhirnya tetap datang lewat pending intent Termux dan riwayat tetap
-  diperbarui. Di mode terminal, hasil akhir itu baru dikirim Termux setelah
-  sesi terminalnya berakhir, jadi broadcast adalah jalur utamanya.
+- **Kabar progress tidak lagi butuh proses aplikasi yang hidup.** Sejak
+  v2.3.0 broadcast Termux diterima penerima di manifest, yang menyimpannya
+  lebih dulu baru meneruskannya ke layar. Kabar yang datang saat aplikasi
+  mati dipulihkan saat aplikasi dibuka, lengkap dengan pengakuan kapan kabar
+  itu diterima. Yang tetap tidak bisa dijanjikan adalah Android yang memaksa
+  berhenti (force-stop) aplikasinya: penerima manifest pun tidak dibangunkan
+  sesudah itu, dan jalan pulihnya adalah tombol minta ulang path hasil.
 - **YouTube bisa membalas 429.** Itu batas dari sisi YouTube, bukan bug
   aplikasi. Skrip meminta sesedikit mungkin dan memberi jeda, tetapi kadang
   satu-satunya obatnya menunggu. Karena job bisa dilanjutkan, menunggu tidak

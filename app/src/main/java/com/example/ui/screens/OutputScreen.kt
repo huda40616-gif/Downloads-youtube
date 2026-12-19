@@ -19,8 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -85,9 +88,11 @@ fun OutputScreen(
   onClearHistory: () -> Unit,
   onCopyText: (String, String) -> Unit,
   onMoveToSd: (String, com.example.termux.TerClipperResult) -> Unit = { _, _ -> },
+  onResendResult: (JobRecord) -> Unit = {},
   contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
   var showCleanDialog by remember { mutableStateOf(false) }
+  var showClearDialog by remember { mutableStateOf(false) }
   var expandedScript by remember { mutableStateOf<String?>(null) }
   val context = LocalContext.current
   // Skrip tinggal di assets sebagai berkas asli. Kalau satu berkas tidak
@@ -126,19 +131,32 @@ fun OutputScreen(
     )
   }
 
-  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-    LazyColumn(
-      modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+  if (showClearDialog) {
+    AlertDialog(
+      onDismissRequest = { showClearDialog = false },
+      title = { Text("Hapus riwayat job?") },
+      text = { Text("Riwayat di aplikasi ini dihapus, termasuk path hasil dan persen keberhasilan. Berkas film di Downloads atau kartu SD tidak disentuh.") },
+      confirmButton = { Button(onClick = { showClearDialog = false; onClearHistory() }) { Text("Hapus riwayat") } },
+      dismissButton = { TextButton(onClick = { showClearDialog = false }) { Text("Batal") } },
+    )
+  }
+
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val columns = com.example.ui.components.terColumns(maxWidth, maxHeight)
+    LazyVerticalStaggeredGrid(
+      columns = StaggeredGridCells.Fixed(columns),
+      horizontalArrangement = Arrangement.spacedBy(16.dp),
+      modifier = Modifier.fillMaxSize(),
       contentPadding =
         PaddingValues(
-          start = 16.dp,
-          end = 16.dp,
+          start = 20.dp,
+          end = 20.dp,
           top = contentPadding.calculateTopPadding() + 12.dp,
           bottom = contentPadding.calculateBottomPadding() + 28.dp,
         ),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalItemSpacing = 16.dp,
     ) {
-      item {
+      item(span = StaggeredGridItemSpan.FullLine) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text(
             text = "Output & Skrip Backend",
@@ -153,6 +171,8 @@ fun OutputScreen(
         }
       }
 
+      item { com.example.ui.components.SuccessRingCard(com.example.model.SuccessStats.from(jobHistory)) }
+
       // Downloads Folder Access Card
       item {
         StudioCard {
@@ -162,7 +182,7 @@ fun OutputScreen(
           )
 
           Text(
-            text = "Hasil baru mengikuti pilihanmu di Beranda: folder TermuxTube di kartu SD (~/storage/external-1/TermuxTube) atau Downloads. Kalau SD tidak tersedia, kabar jobnya menyebut itu dan hasilnya ada di Downloads. Hasil lama tidak dipindahkan.",
+            text = "Hasil baru selalu selesai di folder per videonya sendiri di Downloads. Memindahkannya ke kartu SD tetap keputusanmu lewat tombol di kartu filmnya, jadi SD yang tidak terpasang tidak pernah menggagalkan unduhan. Hasil lama tidak dipindahkan sendiri.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -320,7 +340,7 @@ fun OutputScreen(
       }
 
       // Job History Header
-      item {
+      item(span = StaggeredGridItemSpan.FullLine) {
         Row(
           modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
           verticalAlignment = Alignment.CenterVertically,
@@ -344,7 +364,7 @@ fun OutputScreen(
           }
           if (jobHistory.isNotEmpty()) {
             TextButton(
-              onClick = onClearHistory,
+              onClick = { showClearDialog = true },
               modifier = Modifier.testTag("clear_history_button"),
             ) {
               Text("Hapus Semua", color = MaterialTheme.colorScheme.error)
@@ -386,6 +406,7 @@ fun OutputScreen(
             record = record,
             onRerun = { onRerunJob(record) },
             onMoveToSd = onMoveToSd,
+            onResendResult = { onResendResult(record) },
             onCopy = {
               onCopyText(record.commandPreview, "Perintah job disalin.")
             },
@@ -508,6 +529,7 @@ private fun JobHistoryCard(
   onRerun: () -> Unit,
   onCopy: () -> Unit,
   onMoveToSd: (String, com.example.termux.TerClipperResult) -> Unit = { _, _ -> },
+  onResendResult: () -> Unit = {},
 ) {
   val formattedTime =
     remember(record.timestampMillis) {
@@ -612,12 +634,18 @@ private fun JobHistoryCard(
     } else if (record.status == JobStatus.DONE && record.modeCode == 6) {
       Text(
         text =
-          "Hasil ini dari sebelum v2.2.0, jadi aplikasi tidak tahu path berkas persisnya dan " +
-            "tidak akan menebaknya. Buka TerClipper lalu tekan Cari Hasil TermuxTube; hasil " +
-            "barumu nanti akan punya tombolnya di sini.",
+          "Aplikasi belum tahu path berkas persisnya — kabar selesainya mungkin " +
+            "hilang, atau hasil ini dari versi lama. Pathnya tidak ditebak: " +
+            "tombol di bawah memintanya lagi dari done.json di Termux, tanpa " +
+            "mengunduh filmnya lagi.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
+      OutlinedButton(
+        onClick = onResendResult,
+        modifier = Modifier.fillMaxWidth().height(56.dp).testTag("resend_result_button"),
+        shape = RoundedCornerShape(20.dp),
+      ) { Text("Minta ulang path hasil") }
     }
   }
 }

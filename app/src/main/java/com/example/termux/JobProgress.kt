@@ -2,6 +2,7 @@ package com.example.termux
 
 import android.util.Base64
 import com.example.model.JobStatus
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -27,7 +28,21 @@ data class JobProgressEvent(
   /** Path hasil persis dari skrip; hanya terisi pada kabar selesai. */
   val outputs: List<String> = emptyList(),
   val resultTitle: String = "",
+  /** Film yang dilayani pekerjaan pilihan ini; kosong untuk job utama. */
+  val parentJobId: String = "",
+  /** "move" atau "result" untuk pekerjaan pilihan; kosong untuk job utama. */
+  val jobKind: String = "",
 ) {
+  /** Pekerjaan pilihan tidak pernah menentukan nasib job utamanya. */
+  val isOptional: Boolean
+    get() = parentJobId.isNotBlank() || jobKind in OPTIONAL_KINDS
+
+  /** Riwayat yang boleh menerima path hasil dari kabar ini. */
+  val resultJobId: String
+    get() = parentJobId.ifBlank { jobId }
+
+  companion object { val OPTIONAL_KINDS = setOf("move", "result") }
+
   val isTerminal: Boolean
     get() = state == JobStatus.DONE || state == JobStatus.FAILED
 
@@ -104,7 +119,31 @@ object JobProgressParser {
           }
         } ?: emptyList(),
       resultTitle = obj.optString("result_title").trim(),
+      parentJobId = obj.optString("parent_job_id").trim(),
+      jobKind = obj.optString("job_kind").trim().lowercase(),
     )
+  }
+
+  /** Bentuk simpanan kabar terakhir; kontraknya sama dengan broadcastnya. */
+  fun encode(event: JobProgressEvent, receivedAtMillis: Long): String =
+    JSONObject().apply {
+      put("job_id", event.jobId); put("state", event.state)
+      put("stage", event.stage); put("label", event.label)
+      put("current", event.current ?: JSONObject.NULL)
+      put("total", event.total ?: JSONObject.NULL)
+      put("percent", event.percent ?: JSONObject.NULL)
+      put("message", event.message)
+      put("ts", event.scriptTimestampMillis?.div(1000) ?: JSONObject.NULL)
+      put("outputs", JSONArray(event.outputs)); put("result_title", event.resultTitle)
+      if (event.parentJobId.isNotBlank()) put("parent_job_id", event.parentJobId)
+      if (event.jobKind.isNotBlank()) put("job_kind", event.jobKind)
+      put("_received_at", receivedAtMillis)
+    }.toString()
+
+  fun decodeStored(json: String): Pair<JobProgressEvent, Long>? {
+    val event = parseJson(json) ?: return null
+    val at = try { JSONObject(json).optLong("_received_at", 0L) } catch (_: Exception) { 0L }
+    return event to at
   }
 
   private fun JSONObject.optIntOrNull(key: String): Int? {

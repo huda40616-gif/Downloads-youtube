@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import math
+import re
 import json
 import os
 import shutil
@@ -40,7 +42,7 @@ import subprocess
 import sys
 import time
 
-TT_SCRIPTS_VERSION = "2.2.0"
+TT_SCRIPTS_VERSION = "2.3.0"
 
 VALID_STATES = ("running", "done", "failed")
 TERMUX_AM = "/data/data/com.termux/files/usr/bin/am"
@@ -68,10 +70,14 @@ def build_payload(
     ts: int | None = None,
     outputs: list[str] | None = None,
     result_title: str = "",
+    parent_job_id: str = "",
+    job_kind: str = "",
 ) -> dict:
     if state not in VALID_STATES:
         raise ValueError(f"state tidak dikenal: {state!r} (pilih {VALID_STATES})")
-    return {
+    if percent is not None and not math.isfinite(float(percent)):
+        percent = None  # NaN bukan persen; lebih baik mengaku tidak tahu
+    payload = {
         "job_id": str(job_id or ""),
         "state": state,
         "stage": str(stage or ""),
@@ -85,6 +91,15 @@ def build_payload(
         "outputs": [str(x) for x in (outputs or []) if str(x).strip()],
         "result_title": str(result_title or ""),
     }
+    # Aditif (v2.3.0): pekerjaan pilihan seperti pindah SD dan minta ulang
+    # path hasil punya job_id sendiri, dan parent_job_id menunjuk film yang
+    # dilayaninya.  Aplikasi lama mengabaikan dua kolom ini; kabar job utama
+    # tidak membawanya sama sekali, jadi bentuknya tidak berubah.
+    if str(parent_job_id or "").strip():
+        payload["parent_job_id"] = str(parent_job_id).strip()
+    if str(job_kind or "").strip():
+        payload["job_kind"] = str(job_kind).strip()
+    return payload
 
 
 def write_json_atomic(path: str, data: dict) -> None:
@@ -92,7 +107,7 @@ def write_json_atomic(path: str, data: dict) -> None:
     os.makedirs(folder, exist_ok=True)
     tmp = f"{path}.tmp{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+        json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
         f.write("\n")
         f.flush()
         os.fsync(f.fileno())
@@ -119,12 +134,15 @@ def send_broadcast(app_package: str | None, action_suffix: str, payload: dict,
     if not am:
         return False
     encoded = base64.b64encode(
-        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     ).decode("ascii")
     try:
         subprocess.run(
+            # -p menyebut paket tujuan: tanpa itu broadcast implisit tidak
+            # membangunkan penerima manifest di Android 8 ke atas, jadi
+            # kabar selesai hilang begitu proses aplikasi dimatikan.
             [am, "broadcast", "-a", f"{package}.{action_suffix}",
-             "--es", "payload_b64", encoded],
+             "-p", package, "--es", "payload_b64", encoded],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=10,
@@ -150,6 +168,8 @@ def send_progress(
     am_path: str | None = None,
     outputs: list[str] | None = None,
     result_title: str = "",
+    parent_job_id: str = "",
+    job_kind: str = "",
 ) -> dict:
     """Kirim satu payload progress; kembalikan payload-nya.
 
@@ -159,6 +179,7 @@ def send_progress(
     payload = build_payload(
         job_id, state, stage, label, current, total, percent, message, ts,
         outputs=outputs, result_title=result_title,
+        parent_job_id=parent_job_id, job_kind=job_kind,
     )
     if status_file:
         try:
@@ -185,11 +206,15 @@ class ProgressReporter:
         app_package: str | None = None,
         status_file: str | None = None,
         min_interval: float = 0.0,
+        parent_job_id: str = "",
+        job_kind: str = "",
     ) -> None:
         self.job_id = job_id
         self.app_package = app_package
         self.status_file = status_file
         self.min_interval = min_interval
+        self.parent_job_id = parent_job_id
+        self.job_kind = job_kind
         self._last_sent = 0.0
 
     def report(
@@ -222,6 +247,7 @@ class ProgressReporter:
             message,
             app_package=self.app_package,
             status_file=self.status_file,
+            parent_job_id=self.parent_job_id, job_kind=self.job_kind,
         )
 
 
@@ -232,6 +258,7 @@ def write_done(
     mode: str = "",
     outputs: list[str] | None = None,
     message: str = "",
+    result_title: str = "",
 ) -> dict:
     """Tulis ``done.json`` -- penanda bahwa folder job boleh dibersihkan.
 
@@ -247,6 +274,11 @@ def write_done(
         "message": message,
         "scripts_version": TT_SCRIPTS_VERSION,
         "ts": int(time.time()),
+        "result_title": result_title,
+        # Folder hasil persis, diperbarui pemindahan SD.  Inilah yang membuat
+        # --resend-result dan metadata sesudah pindah tidak menebak lokasi.
+        "result_folder": (os.path.dirname(os.path.abspath(outputs[0]))
+                          if outputs else ""),
     }
     _write_json_atomic(done_file, data)
     return data
@@ -423,6 +455,163 @@ def copy_with_progress(src: str, dst: str, on_percent=None,
     if on_percent and last < 100:
         on_percent(100, size, size)
 
+# ---------------------------------------------------------------------------
+# Catatan hasil sesudah pindah, dan minta ulang path hasil
+#
+# Folder hasil bernama "<judul> [<id video>]" dan folder job bernama id itu,
+# jadi pemindahan bisa menemukan done.json jobnya tanpa tebakan judul.
+# Sesudah salinan terbukti utuh, done.json dan path di dalam metadata ikut
+# menunjuk kartu SD: kalau tidak, metadata yang dibuat sesudah pindah akan
+# menghidupkan lagi folder Downloads dan satu video terbelah di dua tempat.
+
+_VIDEO_ID_IN_FOLDER = re.compile(r"\[([A-Za-z0-9_-]{6,20})\]$")
+
+
+def job_dir_for_result(home: str, result_folder: str) -> str | None:
+    found = _VIDEO_ID_IN_FOLDER.search(os.path.basename(os.path.abspath(result_folder)))
+    if not found:
+        return None
+    folder = os.path.join(home, ".yt_automation_tmp", found.group(1))
+    return folder if os.path.isdir(folder) else None
+
+
+def _read_json_dict(path: str) -> dict | None:
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _remap_path(path: str, src: str, dest: str) -> str:
+    path = str(path or "")
+    if path == src:
+        return dest
+    if path.startswith(src + os.sep):
+        return dest + path[len(src):]
+    return path
+
+
+def _output_rank(rel: str) -> tuple:
+    """Urutan cadangan bila done.json tidak ada; video tetap di depan."""
+    low = rel.lower()
+    if low.endswith(".mkv"): rank = 0
+    elif low.endswith(".hardsub.mp4"): rank = 2
+    elif low.rsplit(".", 1)[-1] in ("mp4", "webm", "mov", "m4v", "ts"): rank = 1
+    elif low.endswith(".id.srt"): rank = 3
+    elif low.endswith(".id.ass"): rank = 4
+    elif low.endswith(".metadata.json"): rank = 6
+    elif low.endswith(".metadata.txt"): rank = 7
+    else: rank = 5
+    return (rank, rel)
+
+
+def _ordered_outputs(dest: str, files: list[str], old_outputs: list[str],
+                     src: str) -> list[str]:
+    """Pertahankan urutan done.json jobnya, lalu sisanya berurutan tetap.
+
+    Aplikasi mengambil video pertama, jadi urutan adalah data: folder yang
+    punya MKV softsub sekaligus MP4 hardsub tidak boleh berganti video yang
+    diserahkan ke TerClipper hanya karena dipindah ke kartu SD.
+    """
+    remaining = list(files)
+    ordered = []
+    for old in old_outputs:
+        rel = os.path.relpath(_remap_path(str(old), src, dest), dest)
+        if rel in remaining:
+            ordered.append(rel); remaining.remove(rel)
+    ordered += sorted(remaining, key=_output_rank)
+    return [os.path.join(dest, x) for x in ordered]
+
+
+def _rewrite_metadata_paths(path: str, src: str, dest: str) -> None:
+    data = _read_json_dict(path)
+    if data is None:
+        return
+    for key in ("metadata_json_path", "metadata_txt_path"):
+        if isinstance(data.get(key), str):
+            data[key] = _remap_path(data[key], src, dest)
+    data["folder_name"] = os.path.basename(dest)
+    try:
+        write_json_atomic(path, data)
+    except (OSError, ValueError):
+        pass  # catatan lama yang gagal dirapikan tidak membatalkan pindahan utuh
+
+
+def _update_job_records(home: str, src: str, dest: str,
+                        outputs: list[str]) -> None:
+    job = job_dir_for_result(home, src)
+    if not job:
+        return
+    done_path = os.path.join(job, "done.json")
+    done = _read_json_dict(done_path)
+    if done is not None:
+        done["outputs"] = outputs
+        done["result_folder"] = dest
+        done["moved_ts"] = int(time.time())
+        try:
+            write_json_atomic(done_path, done)
+        except (OSError, ValueError):
+            pass
+    status_path = os.path.join(job, "status.json")
+    status = _read_json_dict(status_path)
+    if status is not None and status.get("outputs"):
+        status["outputs"] = [_remap_path(str(x), src, dest)
+                             for x in status["outputs"]]
+        try:
+            write_json_atomic(status_path, status)
+        except (OSError, ValueError):
+            pass
+    _rewrite_metadata_paths(os.path.join(job, "metadata.json"), src, dest)
+
+
+def recorded_result_folder(job_dir: str) -> str:
+    """Folder hasil yang tercatat di done.json, hanya bila masih ada."""
+    done = _read_json_dict(os.path.join(job_dir, "done.json")) or {}
+    folder = str(done.get("result_folder") or "")
+    if not folder and done.get("outputs"):
+        folder = os.path.dirname(str(done["outputs"][0]))
+    return folder if folder and os.path.isdir(folder) else ""
+
+
+def resend_result(job_dir: str) -> dict:
+    """Path hasil persis dari done.json, untuk kabar selesai yang hilang.
+
+    Pasangan --resend-metadata untuk path: tidak ada unduhan, tidak ada API,
+    dan berkas yang sudah tidak ada disebut apa adanya alih-alih dikabarkan
+    seolah-olah siap.
+    """
+    done = _read_json_dict(os.path.join(job_dir, "done.json"))
+    if done is None or not done.get("outputs"):
+        raise OSError(
+            "Job ini belum punya done.json, jadi path hasilnya memang belum "
+            "tercatat. Jalankan videonya sampai selesai, atau cari hasilnya "
+            "lewat tombol Cari Hasil di TerClipper.")
+    outputs = [str(x) for x in done["outputs"]]
+    present = [x for x in outputs if os.path.isfile(x)]
+    missing = [os.path.basename(x) for x in outputs if not os.path.isfile(x)]
+    if not present:
+        raise OSError(
+            "Berkas hasil yang tercatat sudah tidak ada di tempatnya "
+            f"({os.path.dirname(outputs[0])}). Mungkin foldernya dipindah atau "
+            "dihapus dari pengelola berkas; jalankan jobnya lagi atau cari "
+            "hasilnya di TerClipper.")
+    title = str(done.get("result_title") or "")
+    if not title:
+        try:
+            title = open(os.path.join(job_dir, "title.txt"),
+                         encoding="utf-8").read().strip()
+        except OSError:
+            title = ""
+    message = f"Path hasil ditemukan lagi: {os.path.dirname(present[0])}"
+    if missing:
+        message += (". Sebagian berkas tercatat sudah tidak ada dan tidak "
+                    f"diserahkan: {', '.join(missing)}")
+    return {"outputs": present, "result_title": title, "message": message,
+            "missing": missing}
+
+
 def move_folder_to_sd(home: str, src: str, on_percent=None,
                       mounts_text: str | None = None) -> dict:
     """Pindahkan satu folder hasil ke SD; hanya dipanggil atas tekanan pengguna.
@@ -453,6 +642,9 @@ def move_folder_to_sd(home: str, src: str, on_percent=None,
     if os.path.isdir(dest) and os.listdir(dest):
         raise OSError(f"Di kartu SD sudah ada folder {dest}. Periksa isinya dulu; "
                       "aku tidak menimpa folder yang sudah ada.")
+    job = job_dir_for_result(home, src)
+    old_done = _read_json_dict(os.path.join(job, "done.json")) if job else None
+    old_outputs = [str(x) for x in (old_done or {}).get("outputs") or []]
     done_before = 0
     try:
         for rel in files:
@@ -471,8 +663,13 @@ def move_folder_to_sd(home: str, src: str, on_percent=None,
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
         raise
+    outputs = _ordered_outputs(dest, files, old_outputs, src)
+    for rel in files:
+        if rel.lower().endswith(".metadata.json"):
+            _rewrite_metadata_paths(os.path.join(dest, rel), src, dest)
+    _update_job_records(home, src, dest, outputs)
     shutil.rmtree(src)
-    return {"dest": dest, "outputs": [os.path.join(dest, x) for x in files],
+    return {"dest": dest, "outputs": outputs,
             "message": f"Folder hasil dipindah ke kartu SD: {dest}"}
 
 def main(argv: list[str] | None = None) -> int:
@@ -502,8 +699,32 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--copy-file", nargs=2, metavar=("SRC", "DST"), default=None)
     p.add_argument("--fstype", default="")
     p.add_argument("--move-to-sd", default=None)
+    p.add_argument("--parent-job-id", default="")
+    p.add_argument("--job-kind", default="")
+    p.add_argument("--resend-result", metavar="JOB_DIR", default=None)
+    p.add_argument("--print-result-folder", metavar="JOB_DIR", default=None)
     args = p.parse_args(argv)
 
+    if args.print_result_folder:
+        folder = recorded_result_folder(args.print_result_folder)
+        if folder:
+            print(folder); return 0
+        return 1
+    if args.resend_result:
+        try:
+            result = resend_result(args.resend_result)
+        except OSError as exc:
+            send_progress(args.job_id, "failed", "result",
+                          "Path hasil belum ditemukan", message=str(exc),
+                          app_package=args.app_package,
+                          parent_job_id=args.parent_job_id, job_kind="result")
+            print(str(exc), file=sys.stderr); return 1
+        send_progress(args.job_id, "done", "result", "Path hasil ditemukan",
+                      percent=100, message=result["message"],
+                      app_package=args.app_package, outputs=result["outputs"],
+                      result_title=result["result_title"],
+                      parent_job_id=args.parent_job_id, job_kind="result")
+        print(result["message"]); return 0
     if args.choose_storage:
         choice = choose_storage(os.path.expanduser("~"), args.choose_storage)
         print("\t".join([choice["kind"], choice["out_dir"], choice["fstype"] or "-",
@@ -512,7 +733,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.move_to_sd:
         reporter = ProgressReporter(args.job_id, args.app_package, args.status_file,
-                                    min_interval=1.0)
+                                    min_interval=1.0,
+                                    parent_job_id=args.parent_job_id,
+                                    job_kind="move")
         reporter.report("move", "Memindahkan ke kartu SD",
                         message="Memeriksa kartu SD dan menyalin folder hasil.", force=True)
         try:
@@ -524,14 +747,18 @@ def main(argv: list[str] | None = None) -> int:
                     force=(p >= 100)))
         except OSError as exc:
             send_progress(args.job_id, "failed", "move", "Pindah ke kartu SD gagal",
-                          message=str(exc), app_package=args.app_package,
-                          status_file=args.status_file)
+                          message=(str(exc) + " Filmnya tetap selesai dan folder "
+                                   "hasilnya tidak berubah."),
+                          app_package=args.app_package,
+                          status_file=args.status_file,
+                          parent_job_id=args.parent_job_id, job_kind="move")
             print(str(exc), file=sys.stderr)
             return 1
-        send_progress(args.job_id, "done", "done", "Selesai", percent=100,
+        send_progress(args.job_id, "done", "move", "Sudah di kartu SD", percent=100,
                       message=result["message"], app_package=args.app_package,
                       status_file=args.status_file, outputs=result["outputs"],
-                      result_title=args.result_title)
+                      result_title=args.result_title,
+                      parent_job_id=args.parent_job_id, job_kind="move")
         print(result["message"])
         return 0
     if args.copy_file:
@@ -564,7 +791,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.done_file:
         try:
             write_done(args.done_file, args.job_id, args.video_id, args.mode,
-                       args.output, args.message)
+                       args.output, args.message, result_title=args.result_title)
         except OSError as exc:
             print(f"[tt_status] Gagal menulis done.json: {exc}", file=sys.stderr)
     send_progress(
@@ -572,6 +799,7 @@ def main(argv: list[str] | None = None) -> int:
         args.total, args.percent, args.message,
         app_package=args.app_package, status_file=args.status_file,
         outputs=args.output, result_title=args.result_title,
+        parent_job_id=args.parent_job_id, job_kind=args.job_kind,
     )
     return 0
 

@@ -42,12 +42,12 @@ fun StudioCard(
 ) {
   Surface(
     modifier = modifier.fillMaxWidth(),
-    shape = MaterialTheme.shapes.large,
+    shape = RoundedCornerShape(24.dp),
     color = containerColor,
     border = BorderStroke(1.dp, borderColor),
   ) {
     Column(
-      modifier = Modifier.padding(16.dp),
+      modifier = Modifier.padding(18.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
       content = content,
     )

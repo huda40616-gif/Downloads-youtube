@@ -215,9 +215,11 @@ fun JobProgressCard(
       }
 
       val clipResult = job.clipResult
-      if (job.terminalStatus == JobStatus.DONE && clipResult != null) {
+      // Pindah SD yang gagal tidak menghilangkan tombol filmnya.
+      if (clipResult != null && (job.terminalStatus == JobStatus.DONE ||
+            (job.isOptionalJob && job.terminalStatus == JobStatus.FAILED))) {
         TerClipperButton(result = clipResult)
-        MoveToSdButton(result = clipResult) { onMoveToSd(job.jobId, clipResult) }
+        MoveToSdButton(result = clipResult) { onMoveToSd(job.sourceJobId, clipResult) }
       }
 
       val notice = job.notice
@@ -251,7 +253,8 @@ internal fun stageDisplayLabel(stage: String): String =
     "mux" -> "Menggabungkan softsub MKV"
     "encode" -> "Membakar hardsub"
     "metadata" -> "Membuat judul dan deskripsi"
-    "storage" -> "Memeriksa kartu SD"
+    "move" -> "Memindahkan ke kartu SD"
+    "result" -> "Mencari path hasil"
     "save" -> "Menyimpan hasil"
     "done" -> "Selesai"
     else -> "Termux sedang bekerja."

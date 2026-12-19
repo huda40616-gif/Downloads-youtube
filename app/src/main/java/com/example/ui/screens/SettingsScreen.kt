@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -120,19 +123,22 @@ fun SettingsScreen(
         geminiFallbackModel.trim().ifEmpty { ModelConfig.GEMINI_FALLBACK_MODEL },
     )
 
-  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-    LazyColumn(
-      modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val columns = com.example.ui.components.terColumns(maxWidth, maxHeight)
+    LazyVerticalStaggeredGrid(
+      columns = StaggeredGridCells.Fixed(columns),
+      horizontalArrangement = Arrangement.spacedBy(16.dp),
+      modifier = Modifier.fillMaxSize(),
       contentPadding =
         PaddingValues(
-          start = 16.dp,
-          end = 16.dp,
+          start = 20.dp,
+          end = 20.dp,
           top = contentPadding.calculateTopPadding() + 12.dp,
           bottom = contentPadding.calculateBottomPadding() + 28.dp,
         ),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalItemSpacing = 16.dp,
     ) {
-      item {
+      item(span = StaggeredGridItemSpan.FullLine) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text(
             text = "Pengaturan & API Key",

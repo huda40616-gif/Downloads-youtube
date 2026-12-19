@@ -35,6 +35,14 @@ data class VideoMetadata(
   val metadataJsonPath: String,
   val metadataTxtPath: String,
   val scriptTimestampSec: Long?,
+  // Kontrak bersama keluarga Ter (aditif): nama berkas saja, bukan path,
+  // karena foldernya bisa pindah ke kartu SD. Berkas lama mengosongkannya.
+  val producer: String = "",
+  val videoFile: String = "",
+  val subtitleFile: String = "",
+  val folderName: String = "",
+  /** Masalah kontrak yang terlihat pengguna, bukan yang ditelan diam-diam. */
+  val warnings: List<String> = emptyList(),
 ) {
   val hashtagsText: String
     get() = hashtags.joinToString(" ")
@@ -118,32 +126,123 @@ object VideoMetadataParser {
     return parseJson(json)
   }
 
-  fun parseJson(json: String): VideoMetadata? {
+  fun parseJson(rawJson: String): VideoMetadata? {
+    val json = rawJson.removePrefix("\uFEFF") // BOM UTF-8 diterima
+    if (NON_JSON_NUMBER.containsMatchIn(json)) {
+      return rejected(
+        "Metadata ditolak: berkasnya memuat NaN atau Infinity, yang bukan " +
+          "JSON yang sah. Sebarkan skrip terbaru lalu buat metadatanya lagi; " +
+          "film dan subtitlenya tidak terpengaruh.")
+    }
     val obj =
       try {
         JSONObject(json)
       } catch (_: Exception) {
         return null
       }
+    val warnings = mutableListOf<String>()
 
-    // Versi kontrak yang tidak dikenal ditolak, bukan ditebak. Skrip yang
-    // lebih baru daripada aplikasi ini boleh saja mengubah arti kolomnya.
-    val version = (obj.opt("version") as? Number)?.toInt() ?: return null
-    if (version != SUPPORTED_VERSION) return null
+    // Kontrak bersama: schema_version nama resmi, version nama lama.
+    // Salah satu cukup, dua-duanya harus sepakat, dan versi lebih baru
+    // dibaca kolom yang dikenalnya plus peringatan — tidak ditolak utuh.
+    fun versionOf(key: String): Int? {
+      val v = obj.opt(key) ?: return null
+      if (v === JSONObject.NULL) return null
+      val n = (v as? Number)?.toDouble()
+      if (n == null || !n.isFinite() || n % 1.0 != 0.0) {
+        warnings += "Kolom $key bukan bilangan bulat, jadi versinya tidak bisa dipercaya."
+        return null
+      }
+      return n.toInt()
+    }
+    val schema = versionOf("schema_version")
+    val legacy = versionOf("version")
+    if (schema != null && legacy != null && schema != legacy) {
+      return rejected(
+        "Metadata ditolak: schema_version bilang $schema sedangkan version " +
+          "bilang $legacy. Dua-duanya harus sama; buat ulang metadatanya " +
+          "dengan skrip terbaru.", obj)
+    }
+    val version = schema ?: legacy
+    if (version == null) {
+      return rejected(
+        "Metadata ditolak: tidak ada schema_version maupun version yang " +
+          "terbaca, jadi kontraknya tidak dikenal.", obj)
+    }
+    if (version > SUPPORTED_VERSION) {
+      warnings += "Metadata ini skema $version, lebih baru dari yang dikenal " +
+        "aplikasi ($SUPPORTED_VERSION). Kolom yang dikenal tetap ditampilkan; " +
+        "perbarui aplikasinya supaya sisanya ikut terbaca."
+    }
 
     val status = obj.stringOrEmpty("status").trim().lowercase()
     if (status != "ok" && status != "failed") return null
     val isOk = status == "ok"
 
-    val titles = obj.stringList("titles", maxItems = MAX_TITLES, maxChars = 300)
-    val description = obj.stringOrEmpty("description").trim().take(20_000)
-    if (isOk && (titles.isEmpty() || description.isBlank())) {
-      // "Berhasil" tanpa judul atau deskripsi bukan metadata; menampilkannya
-      // hanya akan terlihat seperti aplikasi mengarang hasil kosong.
-      return null
+    fun typedString(key: String): String {
+      val v = obj.opt(key)
+      if (v != null && v !== JSONObject.NULL && v !is String) {
+        warnings += "Kolom $key tipenya bukan teks, jadi isinya tidak dipakai."
+        return ""
+      }
+      return (v as? String).orEmpty()
+    }
+    fun typedList(key: String, maxItems: Int, maxChars: Int): List<String> {
+      val v = obj.opt(key)
+      if (v != null && v !== JSONObject.NULL && v !is JSONArray) {
+        warnings += "Kolom $key bukan daftar teks, jadi isinya hilang. " +
+          "Buat ulang metadatanya dengan skrip terbaru."
+        return emptyList()
+      }
+      return obj.stringList(key, maxItems, maxChars)
     }
 
-    val orientation = obj.stringOrEmpty("orientation").trim().lowercase()
+    val titles = typedList("titles", MAX_TITLES, 300)
+    val description = typedString("description").trim().take(20_000)
+    if (isOk && (titles.isEmpty() || description.isBlank())) {
+      return rejected(
+        "Metadata mengaku berhasil, tetapi judul atau deskripsinya kosong" +
+          if (warnings.isEmpty()) "." else ": " + warnings.joinToString(" "), obj)
+    }
+    val sourceUrl = typedString("source_url").trim().take(500)
+    if (isOk && sourceUrl.isBlank()) {
+      warnings += "PERINGATAN: source_url hilang, jadi kredit sumber video " +
+        "aslinya tidak ada di metadata ini. Jangan unggah sebelum kreditnya " +
+        "kamu tambahkan sendiri atau metadatanya dibuat ulang."
+    }
+    var duration = obj.positiveDoubleOrNull("duration_sec")
+    val rawDuration = obj.opt("duration_sec")
+    if (rawDuration is String) {
+      duration = rawDuration.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+      warnings += "duration_sec tertulis sebagai teks, bukan angka" +
+        if (duration == null) ", dan tidak terbaca sebagai angka."
+        else "; angkanya tetap dipakai, tetapi skrip penulisnya perlu diperbaiki."
+    }
+    val width = obj.positiveIntOrNull("width")
+    val height = obj.positiveIntOrNull("height")
+    var orientation = typedString("orientation").trim().lowercase()
+    if (orientation !in listOf("landscape", "portrait", "square")) {
+      val derived = when {
+        width == null || height == null -> ""
+        width > height -> "landscape"
+        height > width -> "portrait"
+        else -> "square"
+      }
+      if (orientation.isNotBlank() || derived.isNotBlank()) {
+        warnings += "orientation \"$orientation\" tidak dikenal" +
+          if (derived.isBlank()) " dan ukuran videonya juga tidak ada."
+          else "; dipakai $derived dari lebar dan tinggi videonya."
+      }
+      orientation = derived
+    }
+    fun bare(key: String): String {
+      val v = typedString(key).trim()
+      if (v.contains('/')) {
+        warnings += "Kolom $key berisi path, padahal kontraknya nama berkas " +
+          "saja; yang dipakai nama berkasnya."
+      }
+      return v.substringAfterLast('/').take(300)
+    }
     return VideoMetadata(
       jobId = obj.stringOrEmpty("job_id").trim().take(200),
       videoId = obj.stringOrEmpty("video_id").trim().take(100),
@@ -151,26 +250,50 @@ object VideoMetadataParser {
       error = if (isOk) "" else obj.stringOrEmpty("error").trim().take(2_000),
       titles = if (isOk) titles else emptyList(),
       description = if (isOk) description else "",
-      hashtags =
-        if (isOk) obj.stringList("hashtags", maxItems = MAX_HASHTAGS, maxChars = 100)
-        else emptyList(),
-      sourceUrl = obj.stringOrEmpty("source_url").trim().take(500),
+      hashtags = if (isOk) typedList("hashtags", MAX_HASHTAGS, 100) else emptyList(),
+      sourceUrl = sourceUrl,
       originalTitle = obj.stringOrEmpty("original_title").trim().take(500),
-      durationSec = obj.positiveDoubleOrNull("duration_sec"),
-      width = obj.positiveIntOrNull("width"),
-      height = obj.positiveIntOrNull("height"),
-      orientation = if (orientation in listOf("landscape", "portrait", "square")) orientation else "",
+      durationSec = duration,
+      width = width,
+      height = height,
+      orientation = orientation,
       outputKind = obj.stringOrEmpty("output_kind").trim().take(50),
       metadataJsonPath = obj.stringOrEmpty("metadata_json_path").trim().take(1_000),
       metadataTxtPath = obj.stringOrEmpty("metadata_txt_path").trim().take(1_000),
       scriptTimestampSec = (obj.opt("ts") as? Number)?.toLong()?.takeIf { it > 0 },
+      producer = typedString("producer").trim().take(50),
+      videoFile = bare("video_file"),
+      subtitleFile = bare("subtitle_file"),
+      folderName = bare("folder_name"),
+      warnings = (obj.stringList("app_warnings", 8, 400) + warnings).distinct(),
     )
   }
+
+  private val NON_JSON_NUMBER = Regex("""[:\[,\s](NaN|-?Infinity)\b""")
+
+  /** Penolakan yang sebabnya sampai ke layar, bukan null yang diam. */
+  private fun rejected(reason: String, obj: JSONObject? = null): VideoMetadata =
+    VideoMetadata(
+      jobId = obj?.stringOrEmpty("job_id")?.trim()?.take(200).orEmpty(),
+      videoId = obj?.stringOrEmpty("video_id")?.trim()?.take(100).orEmpty(),
+      isOk = false, error = reason, titles = emptyList(), description = "",
+      hashtags = emptyList(),
+      sourceUrl = obj?.stringOrEmpty("source_url")?.trim()?.take(500).orEmpty(),
+      originalTitle = "", durationSec = null, width = null, height = null,
+      orientation = "", outputKind = "", metadataJsonPath = "",
+      metadataTxtPath = "", scriptTimestampSec = null,
+    )
 
   /** Tulis lagi dengan kontrak yang sama, supaya DataStore dan skrip sependapat. */
   fun encode(metadata: VideoMetadata): String =
     JSONObject().apply {
+      put("schema_version", SUPPORTED_VERSION)
       put("version", SUPPORTED_VERSION)
+      if (metadata.producer.isNotBlank()) put("producer", metadata.producer)
+      if (metadata.videoFile.isNotBlank()) put("video_file", metadata.videoFile)
+      if (metadata.subtitleFile.isNotBlank()) put("subtitle_file", metadata.subtitleFile)
+      if (metadata.folderName.isNotBlank()) put("folder_name", metadata.folderName)
+      if (metadata.warnings.isNotEmpty()) put("app_warnings", JSONArray(metadata.warnings))
       put("job_id", metadata.jobId)
       put("video_id", metadata.videoId)
       put("status", if (metadata.isOk) "ok" else "failed")

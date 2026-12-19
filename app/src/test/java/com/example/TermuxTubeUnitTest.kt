@@ -59,7 +59,7 @@ class TermuxTubeUnitTest {
   }
 
   @Test
-  fun `lima skrip ada di assets dan semuanya memuat penanda versi`() {
+  fun `enam skrip ada di assets dan semuanya memuat penanda versi`() {
     val scripts = TermuxScripts.loadAll(context)
     assertEquals(
       listOf(
@@ -67,6 +67,7 @@ class TermuxTubeUnitTest {
         "tt_subtitles.py",
         "translate_ai.py",
         "srt_to_ass.py",
+        "make_metadata.py",
         "tt_status.py",
       ),
       scripts.map { it.fileName },

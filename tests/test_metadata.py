@@ -73,8 +73,12 @@ def broadcasts(record):
     out = []
     for line in open(record, encoding="utf-8"):
         args = [a for a in line.rstrip("\n").split("\t") if a]
-        if len(args) >= 6:
-            out.append((args[2], json.loads(base64.b64decode(args[5]))))
+        # Bentuk perintahnya sejak v2.3.0: broadcast -a <aksi> -p <paket>
+        # --es payload_b64 <isi>. Cari penandanya, jangan mengunci indeks,
+        # supaya tambahan opsi am lain tidak mematahkan pembaca tes ini lagi.
+        if "payload_b64" in args and "-a" in args:
+            out.append((args[args.index("-a") + 1],
+                        json.loads(base64.b64decode(args[args.index("payload_b64") + 1]))))
     return out
 
 
@@ -183,7 +187,8 @@ class PayloadTest(unittest.TestCase):
             FACTS, URL, "softsub-mkv", "/dl/f.metadata.json",
             "/dl/f.metadata.txt", ts=1700000000)
         self.assertEqual(list(payload), [
-            "version", "job_id", "video_id", "status", "error", "titles",
+            "schema_version", "version", "producer", "job_id", "video_id",
+            "status", "error", "titles",
             "description", "hashtags", "source_url", "original_title",
             "duration_sec", "width", "height", "orientation", "output_kind",
             "metadata_json_path", "metadata_txt_path", "ts"])

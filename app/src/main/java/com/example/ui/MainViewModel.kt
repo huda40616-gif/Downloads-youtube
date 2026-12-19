@@ -1,11 +1,6 @@
 package com.example.ui
 
 import android.app.Application
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.GeminiModelCheckState
@@ -19,7 +14,6 @@ import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.JobRecord
 import com.example.model.JobStatus
 import com.example.model.ModelConfig
-import com.example.model.OutputLocation
 import com.example.model.OutputMode
 import com.example.model.SubtitleStyle
 import com.example.model.TermuxLaunchResult
@@ -27,13 +21,12 @@ import com.example.model.TermuxStatus
 import com.example.model.UserSettings
 import com.example.termux.JobEvents
 import com.example.termux.JobProgressEvent
-import com.example.termux.JobProgressParser
+import com.example.termux.ProgressApplier
 import com.example.termux.TermuxCommandResult
 import com.example.termux.TerClipperLink
 import com.example.termux.TerClipperResult
 import com.example.termux.TermuxRunner
 import com.example.termux.VideoMetadata
-import com.example.termux.VideoMetadataParser
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -76,6 +69,10 @@ data class ActiveJobState(
   val isMetadataJob: Boolean = false,
   /** Hasil yang siap diserahkan ke TerClipper, dari kabar selesai skrip. */
   val clipResult: TerClipperResult? = null,
+  /** Film di riwayat yang dilayani kartu ini; beda dari [jobId] untuk pekerjaan pilihan. */
+  val sourceJobId: String = jobId,
+  /** Pindah SD atau minta ulang path: gagalnya tidak menjatuhkan filmnya. */
+  val isOptionalJob: Boolean = false,
 ) {
   val isTerminal: Boolean
     get() = terminalStatus != null
@@ -116,7 +113,6 @@ fun HomeUiState.toRequest(jobId: String, settings: UserSettings): AutomationRequ
     outputMode = selectedOutputMode,
     maxHeight = selectedMaxHeight,
     wantMetadata = settings.wantMetadata && selectedMode.producesIndonesianSubtitles,
-    outputLocation = settings.outputLocation,
   )
 }
 
@@ -156,28 +152,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
   val snackbarMessage = _snackbarMessage.asSharedFlow()
 
-  /** Job yang status riwayatnya sudah dinaikkan jadi "berjalan" di sesi ini. */
-  private val jobsMarkedRunning = mutableSetOf<String>()
-
-  private val progressReceiver =
-    object : BroadcastReceiver() {
-      override fun onReceive(context: Context?, intent: Intent?) {
-        val payload = intent?.getStringExtra(JobProgressParser.EXTRA_PAYLOAD_B64)
-        val packageName = context?.packageName ?: getApplication<Application>().packageName
-        when (intent?.action) {
-          VideoMetadataParser.actionFor(packageName) ->
-            VideoMetadataParser.parseBase64Payload(payload)?.let { onMetadataEvent(it) }
-          else -> JobProgressParser.parseBase64Payload(payload)?.let { onProgressEvent(it) }
-        }
-      }
-    }
-
   init {
     refreshTermuxStatus()
-    registerProgressReceiver()
 
+    viewModelScope.launch { JobEvents.commandResults.collect { onCommandResult(it) } }
+    viewModelScope.launch { JobEvents.progress.collect { (e, at) -> onProgressEvent(e, at) } }
+    viewModelScope.launch { JobEvents.metadata.collect { onMetadataEvent(it) } }
+    // Kabar yang datang saat proses mati sudah disimpan penerima manifest.
+    // Tampilkan lagi di sini, dengan waktu kabar itu benar-benar diterima.
     viewModelScope.launch {
-      JobEvents.commandResults.collect { onCommandResult(it) }
+      val stored = repository.lastProgressFlow.first() ?: return@launch
+      if (_homeState.value.activeJob == null) onProgressEvent(stored.first, stored.second, restored = true)
     }
 
     // Model Gemini pilihan pengguna tinggal di pengaturan, jadi pilihan di
@@ -192,45 +177,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
-  }
-
-  /**
-   * Dengarkan broadcast progress dan metadata dari skrip Termux.
-   *
-   * RECEIVER_EXPORTED itu wajib di sini, bukan kelalaian: pengirimnya proses
-   * Termux, aplikasi lain, jadi receiver yang tidak diekspor tidak akan pernah
-   * menerima apa pun di Android 13 ke atas. Kabar yang masuk hanya dipakai
-   * untuk menampilkan status dan teks metadata, dan tidak pernah menjalankan
-   * perintah; URL dari kabar metadata pun diperiksa lagi sebagai tautan
-   * YouTube sebelum tombol mana pun boleh memakainya.
-   */
-  private fun registerProgressReceiver() {
-    val context = getApplication<Application>().applicationContext
-    val filter =
-      IntentFilter().apply {
-        addAction(JobProgressParser.actionFor(context.packageName))
-        addAction(VideoMetadataParser.actionFor(context.packageName))
-      }
-    try {
-      ContextCompat.registerReceiver(
-        context,
-        progressReceiver,
-        filter,
-        ContextCompat.RECEIVER_EXPORTED,
-      )
-    } catch (_: Exception) {
-      // Tanpa receiver, pending intent hasil RUN_COMMAND masih memberi kabar
-      // akhir. Aplikasi tetap tidak boleh jatuh hanya karena ini.
-    }
-  }
-
-  override fun onCleared() {
-    try {
-      getApplication<Application>().applicationContext.unregisterReceiver(progressReceiver)
-    } catch (_: Exception) {
-      // Sudah tidak terdaftar.
-    }
-    super.onCleared()
   }
 
   fun refreshTermuxStatus() {
@@ -331,15 +277,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       _snackbarMessage.tryEmit("Tunggu job yang sedang berjalan selesai dulu.")
       return
     }
-    val launch = TermuxRunner.runMoveToSd(getApplication(), folder, jobId, result.title,
+    // ID sendiri, filmnya jadi induknya. Inilah perbaikan intinya: SD yang
+    // tidak terpasang tidak bisa lagi menandai film selesai sebagai gagal.
+    val moveId = UUID.randomUUID().toString()
+    val launch = TermuxRunner.runMoveToSd(getApplication(), folder, moveId, jobId, result.title,
                                           settings.value.runInBackground)
     if (launch is TermuxLaunchResult.Success) {
       _homeState.update { it.copy(lastResult = launch, activeJob = ActiveJobState(
-        jobId = jobId, title = "Pindahkan ke kartu SD", modeCode = null,
-        startedAtMillis = System.currentTimeMillis())) }
+        jobId = moveId, title = "Pindahkan ke kartu SD", modeCode = null,
+        startedAtMillis = System.currentTimeMillis(), clipResult = result,
+        sourceJobId = jobId, isOptionalJob = true)) }
     } else {
       _homeState.update { it.copy(lastResult = launch) }
     }
+  }
+
+  /** Minta ulang path hasil satu film selesai dari done.json di Termux. */
+  fun resendResult(record: JobRecord) {
+    val active = _homeState.value.activeJob
+    if (active != null && !active.isTerminal) {
+      _snackbarMessage.tryEmit("Tunggu job yang sedang berjalan selesai dulu.")
+      return
+    }
+    val jobId = UUID.randomUUID().toString()
+    val launch = TermuxRunner.runResendResult(getApplication(), record.url, jobId, record.id,
+                                              settings.value.runInBackground)
+    _homeState.update { it.copy(lastResult = launch, activeJob =
+      if (launch is TermuxLaunchResult.Success) ActiveJobState(
+        jobId = jobId, title = "Mencari path hasil", modeCode = null,
+        startedAtMillis = System.currentTimeMillis(), sourceJobId = record.id,
+        isOptionalJob = true) else it.activeJob) }
+    emitResultSnackbar(launch)
   }
 
   fun toggleWantMetadata(enabled: Boolean) {
@@ -388,7 +356,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       else ModelConfig.fallbackModel(state.selectedProvider)
     val result =
       if (resendOnly) {
-        TermuxRunner.runResendMetadata(getApplication(), url, jobId, currentSettings.runInBackground, currentSettings.outputLocation)
+        TermuxRunner.runResendMetadata(getApplication(), url, jobId, currentSettings.runInBackground)
       } else {
         TermuxRunner.runMetadataOnly(
           context = getApplication(),
@@ -398,7 +366,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           model = model,
           fallbackModel = ModelConfig.effectiveFallback(state.selectedProvider, model, configuredFallback),
           runInBackground = currentSettings.runInBackground,
-          outputLocation = currentSettings.outputLocation,
         )
       }
     val dispatched = result is TermuxLaunchResult.Success
@@ -431,10 +398,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * langkah ini mulai.
    */
   private fun onMetadataEvent(metadata: VideoMetadata) {
-    viewModelScope.launch {
-      if (metadata.isOk) repository.saveMetadataResult(metadata)
-      else repository.saveMetadataFailure(metadata)
-    }
+    // Penerima manifest sudah menyimpannya sebelum meneruskannya ke sini.
     _snackbarMessage.tryEmit(
       if (metadata.isOk) "Judul, deskripsi, dan hashtag siap disalin."
       else "Metadata gagal dibuat. Hasil utamanya tidak terpengaruh; sebabnya ada di kartu metadata."
@@ -442,7 +406,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun dismissActiveJob() {
-    _homeState.update { if (it.activeJob?.isTerminal == true) it.copy(activeJob = null) else it }
+    if (_homeState.value.activeJob?.isTerminal == true) {
+      _homeState.update { it.copy(activeJob = null) }
+      viewModelScope.launch { repository.clearLastProgress() }
+    }
   }
 
   fun startAutomation() {
@@ -534,9 +501,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * riwayat diperbarui untuk job mana pun yang dikenal, jadi job yang
    * ditinggalkan tetap mendapat status akhirnya.
    */
-  private fun onProgressEvent(event: JobProgressEvent) {
-    val now = System.currentTimeMillis()
-
+  private fun onProgressEvent(event: JobProgressEvent, receivedAt: Long = System.currentTimeMillis(),
+                              restored: Boolean = false) {
+    val now = if (receivedAt > 0) receivedAt else System.currentTimeMillis()
     _homeState.update { state ->
       val active = state.activeJob
       when {
@@ -545,53 +512,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeJob =
               ActiveJobState(
                 jobId = event.jobId,
-                title =
-                  if (event.stage == METADATA_STAGE) "Judul, deskripsi & hashtag"
-                  else "Job dari Termux",
+                title = when {
+                  event.jobKind == "move" -> "Pindahkan ke kartu SD"
+                  event.jobKind == "result" -> "Mencari path hasil"
+                  event.stage == METADATA_STAGE -> "Judul, deskripsi & hashtag"
+                  else -> "Job dari Termux"
+                },
                 modeCode = null,
                 startedAtMillis = null,
-                notice = "Job ini ditemukan lagi dari kabar Termux, jadi aplikasi tidak tahu kapan job ini mulai.",
-                // Tanpa ini, kegagalan metadata yang ditemukan lagi sesudah
-                // aplikasi dibuka akan menggantung sebagai job yang berjalan.
-                isMetadataJob = event.stage == METADATA_STAGE,
+                notice = if (restored)
+                  "Kabar ini diterima dan disimpan saat aplikasi tidak berjalan, " +
+                    "lalu ditampilkan lagi di sini. Aplikasi tidak tahu kapan jobnya mulai."
+                else "Job ini ditemukan lagi dari kabar Termux, jadi aplikasi tidak tahu kapan job ini mulai.",
+                isMetadataJob = event.stage == METADATA_STAGE && !event.isOptional,
+                sourceJobId = event.resultJobId,
+                isOptionalJob = event.isOptional,
               ).withEvent(event, now)
           )
         active.jobId == event.jobId -> state.copy(activeJob = active.withEvent(event, now))
         else -> state
       }
     }
-
-    // Tahap metadata tidak pernah menulis riwayat. Di dalam job biasa
-    // kegagalannya memang tidak dikabarkan sebagai job gagal, dan pekerjaan
-    // metadata yang berdiri sendiri tidak punya catatan riwayat sama sekali;
-    // aturan ini membuat keduanya tetap benar apa pun yang dikirim skrip.
-    if (event.isTerminal && event.stage == METADATA_STAGE) return
-
-    if (event.state == JobStatus.DONE) {
-      TerClipperLink.fromOutputs(event.outputs, event.resultTitle)?.let { result ->
-        viewModelScope.launch {
-          repository.saveJobResult(event.jobId, result.videoPath, result.subtitlePath, result.title)
-        }
-      }
-    }
-
-    when (event.state) {
-      JobStatus.DONE ->
-        viewModelScope.launch {
-          repository.updateJobStatus(event.jobId, JobStatus.DONE, terminalMessage(event, done = true))
-        }
-      JobStatus.FAILED ->
-        viewModelScope.launch {
-          repository.updateJobStatus(event.jobId, JobStatus.FAILED, terminalMessage(event, done = false))
-        }
-      else -> {
-        if (jobsMarkedRunning.add(event.jobId)) {
-          viewModelScope.launch {
-            repository.updateJobStatus(event.jobId, JobStatus.RUNNING, "Termux mengabarkan job ini sedang berjalan.")
-          }
-        }
-      }
-    }
+    // Riwayat dan simpanan kabar terakhir sudah ditulis penerima manifest
+    // lewat ProgressApplier, termasuk aturan pekerjaan pilihan. Layar ini
+    // tidak menulisnya kedua kali.
   }
 
   private fun ActiveJobState.withEvent(event: JobProgressEvent, now: Long): ActiveJobState {
@@ -626,18 +570,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     if (terminalStatus == JobStatus.DONE && event.state == JobStatus.DONE) return updated
     return updated.copy(
       terminalStatus = event.state,
-      terminalMessage = terminalMessage(event, done = event.state == JobStatus.DONE),
+      terminalMessage = ProgressApplier.terminalMessage(event, event.state == JobStatus.DONE),
       finishedAtMillis = now,
     )
-  }
-
-  private fun terminalMessage(event: JobProgressEvent, done: Boolean): String {
-    val detail = event.message.ifBlank { event.label }
-    return when {
-      detail.isNotBlank() -> detail
-      done -> "Skrip Termux mengabarkan job ini selesai."
-      else -> "Skrip Termux mengabarkan job ini gagal, tanpa menyebut sebabnya. Lihat terminal Termux untuk rinciannya."
-    }
   }
 
   /**

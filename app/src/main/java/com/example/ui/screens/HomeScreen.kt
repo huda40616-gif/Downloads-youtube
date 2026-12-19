@@ -25,7 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -140,6 +143,7 @@ fun HomeScreen(
   onOpenFDroid: () -> Unit,
   onOpenSettings: () -> Unit,
   onCopyText: (String, String) -> Unit,
+  jobHistory: List<com.example.model.JobRecord> = emptyList(),
   contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
   val clipboard = LocalClipboardManager.current
@@ -153,34 +157,22 @@ fun HomeScreen(
       AiProvider.GROQ -> settings.groqApiKey.isNotBlank()
     }
 
-  Box(
-    modifier =
-      Modifier.fillMaxSize()
-        .background(
-          Brush.verticalGradient(
-            colors =
-              listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
-                Color.Transparent,
-              ),
-            endY = 520f,
-          )
-        ),
-    contentAlignment = Alignment.TopCenter,
-  ) {
-    LazyColumn(
-      modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val columns = com.example.ui.components.terColumns(maxWidth, maxHeight)
+    LazyVerticalStaggeredGrid(
+      columns = StaggeredGridCells.Fixed(columns),
+      horizontalArrangement = Arrangement.spacedBy(16.dp),
+      modifier = Modifier.fillMaxSize(),
       contentPadding =
         PaddingValues(
-          start = 16.dp,
-          end = 16.dp,
+          start = 20.dp,
+          end = 20.dp,
           top = contentPadding.calculateTopPadding() + 12.dp,
           bottom = contentPadding.calculateBottomPadding() + 28.dp,
         ),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalItemSpacing = 16.dp,
     ) {
-      // Top Studio Hero Header
-      item {
+      item(span = StaggeredGridItemSpan.FullLine) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
@@ -191,20 +183,7 @@ fun HomeScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              Box(
-                modifier =
-                  Modifier.size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Terminal,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                  modifier = Modifier.size(20.dp),
-                )
-              }
+              com.example.ui.components.TerLogo(Modifier.size(56.dp))
               Text(
                 text = "TermuxTube",
                 style = MaterialTheme.typography.headlineMedium,
@@ -237,6 +216,8 @@ fun HomeScreen(
           }
         }
       }
+
+      item { com.example.ui.components.SuccessRingCard(com.example.model.SuccessStats.from(jobHistory)) }
 
       // Kabar nyata dari Termux, ditaruh paling atas supaya tidak perlu dicari
       item {
@@ -758,45 +739,16 @@ fun HomeScreen(
 
             if (state.selectedMode == AutomationMode.ARAB_FILM) {
               Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutputMode.entries.forEach { output ->
-                  val isSelected = output == state.selectedOutputMode
-                  Surface(
-                    modifier =
-                      Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelectOutputMode(output) }
-                        .testTag("output_mode_${output.id}"),
-                    shape = RoundedCornerShape(12.dp),
-                    color =
-                      if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                      else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border =
-                      BorderStroke(
-                        width = if (isSelected) 1.5.dp else 1.dp,
-                        color =
-                          if (isSelected) MaterialTheme.colorScheme.primary
-                          else MaterialTheme.colorScheme.outlineVariant,
-                      ),
-                  ) {
-                    Column(
-                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                      verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                      Text(
-                        text =
-                          if (output == OutputMode.SOFTSUB) "${output.displayName} (bawaan)"
-                          else output.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                      )
-                      Text(
-                        text = output.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      )
-                    }
-                  }
-                }
+                com.example.ui.components.TerSegmented(
+                  options = OutputMode.entries.toList(),
+                  selected = state.selectedOutputMode,
+                  label = { if (it == OutputMode.SOFTSUB) "${it.displayName} (bawaan)" else it.displayName },
+                  onSelect = onSelectOutputMode,
+                  testTag = { "output_mode_${it.id}" },
+                )
+                Text(state.selectedOutputMode.description,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant)
               }
             }
 
@@ -806,29 +758,10 @@ fun HomeScreen(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
               )
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VideoQualityOptions.forEach { height ->
-                  val isSelected = height == state.selectedMaxHeight
-                  FilterChip(
-                    selected = isSelected,
-                    onClick = { onSelectMaxHeight(height) },
-                    label = { Text("${height}p", style = MaterialTheme.typography.labelMedium) },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                      ),
-                    border =
-                      FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = isSelected,
-                        selectedBorderColor = MaterialTheme.colorScheme.primary,
-                        borderColor = MaterialTheme.colorScheme.outlineVariant,
-                      ),
-                    modifier = Modifier.testTag("quality_chip_$height"),
-                  )
-                }
-              }
+              com.example.ui.components.TerSegmented(
+                options = VideoQualityOptions, selected = state.selectedMaxHeight,
+                label = { "${it}p" }, onSelect = onSelectMaxHeight,
+                testTag = { "quality_chip_$it" })
               Text(
                 text = "720p jauh lebih ringan untuk kuota dan penyimpanan tablet. Film Arab lama sering memang tidak punya sumber di atas itu, jadi 1080p hanya berguna kalau sumbernya ada.",
                 style = MaterialTheme.typography.bodySmall,
@@ -1017,30 +950,11 @@ fun HomeScreen(
             copyTestTag = "copy_preview_command_button",
           )
 
-          Button(
-            onClick = {
-              focusManager.clearFocus()
-              onStartProcess()
-            },
-            modifier = Modifier.fillMaxWidth().height(54.dp).testTag("start_process_button"),
-            shape = RoundedCornerShape(14.dp),
-            colors =
-              ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.PlayArrow,
-              contentDescription = null,
-              modifier = Modifier.size(22.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = stringResource(id = R.string.action_start_termux),
-              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            )
-          }
+          com.example.ui.components.TerPrimaryButton(
+            text = stringResource(id = R.string.action_start_termux),
+            onClick = { focusManager.clearFocus(); onStartProcess() },
+            modifier = Modifier.fillMaxWidth().testTag("start_process_button"),
+          )
         }
       }
 
@@ -1211,7 +1125,8 @@ private fun ModeOptionRow(
           style = MaterialTheme.typography.titleSmall,
           color = MaterialTheme.colorScheme.onSurface,
         )
-        Text(
+        // Rinciannya di balik ketukan: yang tidak dipilih cukup namanya.
+        if (selected) Text(
           text = mode.description,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
