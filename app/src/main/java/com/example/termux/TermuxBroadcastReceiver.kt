@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
  * Menerapkan satu kabar progress ke simpanan aplikasi.
  *
  * Aturan yang dijaga di sini, satu tempat saja:
- * - pekerjaan pilihan (pindah SD, minta ulang path hasil) punya ID sendiri
+ * - pekerjaan pilihan (metadata, pindah SD, minta ulang path hasil) punya ID sendiri
  *   dan tidak pernah menulis status film yang dilayaninya, berhasil maupun
  *   gagal; yang boleh ia perbarui hanya path hasil film itu;
  * - tahap metadata yang berakhir juga tidak menulis riwayat;
@@ -71,7 +71,13 @@ class TermuxBroadcastReceiver : BroadcastReceiver() {
     CoroutineScope(Dispatchers.IO).launch {
       try {
         val repository = SettingsRepository(appContext)
-        if (intent.action == VideoMetadataParser.actionFor(appContext.packageName)) {
+        if (intent.action == AiSharedParser.actionFor(appContext.packageName)) {
+          // Hanya tampilan sakelar; tidak ada jalur dari kabar ini ke
+          // menjalankan pekerjaan atau mengubah berkas.
+          AiSharedParser.parseBase64Payload(payload, receivedAt)?.let { (_, json) ->
+            repository.saveAiShared(json, receivedAt)
+          }
+        } else if (intent.action == VideoMetadataParser.actionFor(appContext.packageName)) {
           VideoMetadataParser.parseBase64Payload(payload)?.let { metadata ->
             if (metadata.isOk) repository.saveMetadataResult(metadata)
             else repository.saveMetadataFailure(metadata)

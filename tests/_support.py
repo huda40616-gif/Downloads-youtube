@@ -23,7 +23,7 @@ def request_payload(body: dict) -> tuple[str, str, dict]:
     if "contents" in body:                      # Gemini
         system = body["systemInstruction"]["parts"][0]["text"]
         user = body["contents"][0]["parts"][0]["text"]
-    else:                                       # OpenAI / Groq
+    else:                                       # OpenRouter
         system = body["messages"][0]["content"]
         user = body["messages"][1]["content"]
     return system, user, json.loads(user[user.index("{"):])
@@ -89,7 +89,30 @@ def error(status, message="gagal", headers=None):
         status, headers or {}, json.dumps({"error": {"message": message}}))
 
 
+def resolved_for(provider="gemini", model=None, fallback_model="__bawaan__"):
+    """Konfigurasi bersama tiruan, lewat resolver sungguhan modul bersama."""
+    config = {"default": provider}
+    if model:
+        config["models"] = {provider: model}
+    if fallback_model != "__bawaan__":
+        config["fallback_models"] = {"gemini": fallback_model or ""}
+    return translate_ai.ter_ai.resolve_provider(config=config)
+
+
+def fake_env(key="key-tiruan"):
+    return {"GEMINI_API_KEY": key, "OPENROUTER_API_KEY": key}
+
+
 def make_translator(server, **kwargs):
-    kwargs.setdefault("api_key", "key-tiruan")
     kwargs.setdefault("condense", False)
+    provider = kwargs.pop("provider", "gemini")
+    model = kwargs.pop("model", None)
+    fallback = kwargs.pop("fallback_model", "__bawaan__")
+    key = kwargs.pop("api_key", "key-tiruan")
+    if fallback is None and model is None:
+        kwargs.setdefault("use_fallback", False)
+        fallback = "__bawaan__"
+    kwargs.setdefault("resolved", resolved_for(provider, model, fallback))
+    kwargs.setdefault("environ", fake_env(key))
+    kwargs.setdefault("bashrc", "/tidak/ada/.bashrc")
     return translate_ai.Translator(transport=server, sleep=server.sleep, **kwargs)

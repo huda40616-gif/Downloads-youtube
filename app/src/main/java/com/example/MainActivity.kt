@@ -173,6 +173,7 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
   val jobHistory by viewModel.jobHistory.collectAsStateWithLifecycle()
   val metadata by viewModel.metadata.collectAsStateWithLifecycle()
   val modelCheckState by viewModel.modelCheckState.collectAsStateWithLifecycle()
+  val aiShared by viewModel.aiShared.collectAsStateWithLifecycle()
 
   val permissionLauncher =
     rememberLauncherForActivityResult(
@@ -349,8 +350,9 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 onPasteUrl = viewModel::onPasteUrl,
                 onClearUrl = viewModel::clearUrl,
                 onSelectMode = viewModel::selectMode,
-                onSelectProvider = viewModel::selectProvider,
-                onSelectModel = viewModel::selectModel,
+                aiShared = aiShared,
+                onReadAiSwitch = viewModel::readAiSwitch,
+                onOpenTerIntegrasi = viewModel::openTerIntegrasi,
                 onSelectSubLang = viewModel::selectSubLang,
                 onSelectSubtitleStyle = viewModel::selectSubtitleStyle,
                 onSelectOutputMode = viewModel::selectOutputMode,
@@ -388,6 +390,10 @@ private fun TermuxTubeApp(viewModel: MainViewModel) {
                 onCheckFont = viewModel::checkSubtitleFont,
                 modelCheckState = modelCheckState,
                 onCheckGeminiModels = viewModel::checkGeminiModels,
+                aiShared = aiShared,
+                onReadAiSwitch = viewModel::readAiSwitch,
+                onOpenTerIntegrasi = viewModel::openTerIntegrasi,
+                onSaveGeminiModel = viewModel::saveGeminiModel,
                 onRequestPermission = {
                   permissionLauncher.launch(TermuxRunner.PERMISSION_RUN_COMMAND)
                 },

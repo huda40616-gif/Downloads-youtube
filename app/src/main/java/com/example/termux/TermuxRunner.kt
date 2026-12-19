@@ -11,7 +11,6 @@ import android.provider.Settings
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import com.example.R
-import com.example.model.AiProvider
 import com.example.model.AutomationRequest
 import com.example.model.DEFAULT_SUBTITLE_FONT
 import com.example.model.DEFAULT_TRANSCRIPT_LANG
@@ -149,9 +148,7 @@ object TermuxRunner {
         listOf(
           request.url.trim(),
           "--mode", request.mode.code.toString(),
-          "--provider", request.provider.id,
-          "--model", request.model.trim(),
-          "--fallback-model", request.fallbackModel.trim(),
+          // Tanpa --provider/--model: skrip membaca sakelar bersama.
           "--lang", request.subLang.trim().ifEmpty { DEFAULT_TRANSCRIPT_LANG },
           "--style", request.subtitleStyle.id,
           "--batch-size", settings.batchSize.coerceIn(10, 200).toString(),
@@ -265,21 +262,15 @@ object TermuxRunner {
     jobId: String,
     appPackage: String,
     resendOnly: Boolean,
-    provider: AiProvider = AiProvider.GEMINI,
-    model: String = "",
-    fallbackModel: String = "",
+    parentJobId: String = "",
   ): List<String> =
     buildList {
       add(url.trim())
       add(if (resendOnly) "--resend-metadata" else "--metadata-only")
-      if (!resendOnly) {
-        // Kirim ulang tidak membawa provider atau model sama sekali, karena
-        // memang tidak ada API yang dipanggil di jalur itu.
-        addAll(listOf("--provider", provider.id))
-        if (model.isNotBlank()) addAll(listOf("--model", model.trim()))
-        if (fallbackModel.isNotBlank()) addAll(listOf("--fallback-model", fallbackModel.trim()))
-      }
+      // Penyedia dan model tidak ikut: sakelar TerIntegrasi yang
+      // menentukan, dan kirim ulang memang tidak memanggil API sama sekali.
       addAll(listOf("--app-package", appPackage, "--job-id", jobId))
+      if (parentJobId.isNotBlank()) addAll(listOf("--parent-job-id", parentJobId))
     }
 
   private fun metadataCommandPreview(arguments: List<String>): String =
@@ -295,13 +286,11 @@ object TermuxRunner {
     context: Context,
     url: String,
     jobId: String,
-    provider: AiProvider,
-    model: String,
-    fallbackModel: String,
     runInBackground: Boolean,
+    parentJobId: String = "",
   ): TermuxLaunchResult {
     val arguments =
-      metadataArguments(url, jobId, context.packageName, resendOnly = false, provider, model, fallbackModel)
+      metadataArguments(url, jobId, context.packageName, resendOnly = false, parentJobId)
     return dispatchRunCommand(
       context = context,
       commandPath = TERMUX_OPENER,
@@ -322,8 +311,9 @@ object TermuxRunner {
     url: String,
     jobId: String,
     runInBackground: Boolean,
+    parentJobId: String = "",
   ): TermuxLaunchResult {
-    val arguments = metadataArguments(url, jobId, context.packageName, resendOnly = true)
+    val arguments = metadataArguments(url, jobId, context.packageName, resendOnly = true, parentJobId)
     return dispatchRunCommand(
       context = context,
       commandPath = TERMUX_OPENER,
@@ -337,6 +327,61 @@ object TermuxRunner {
       pendingResultJobId = jobId, pendingJobKind = "metadata",
     )
   }
+
+  const val TERINTEGRASI_PACKAGE = "id.ulil.terintegrasi"
+
+  fun openTerIntegrasi(context: Context): Boolean =
+    try {
+      val intent = context.packageManager.getLaunchIntentForPackage(TERINTEGRASI_PACKAGE)
+        ?: return false
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      context.startActivity(intent)
+      true
+    } catch (_: Exception) {
+      false
+    }
+
+  /**
+   * Minta Termux membaca sakelar AI bersama lalu mengabarkannya balik.
+   *
+   * Yang menyelesaikannya ter_ai.py di tablet, jadi tulisan di layar tidak
+   * bisa berbeda dari penyedia yang sungguhan dipakai pekerjaan berikutnya.
+   * Kabarnya TT_AI_CONFIG dan isinya tidak memuat key, cuma ada tidaknya.
+   */
+  fun readAiSwitch(context: Context): TermuxLaunchResult =
+    dispatchRunCommand(
+      context = context,
+      commandPath = "/data/data/com.termux/files/usr/bin/python3",
+      arguments = arrayOf("$TERMUX_BIN/tt_status.py", "--ai-config",
+                          "--app-package", context.packageName),
+      runInBackground = true,
+      successTitle = "Membaca Sakelar AI",
+      successMessage = "Termux membaca konfigurasi bersama keluarga Ter lalu " +
+        "mengirim penyedia dan modelnya balik ke aplikasi ini.",
+      commandPreview = "python3 ~/bin/tt_status.py --ai-config",
+    )
+
+  /**
+   * Tulis model Gemini pilihan ulil ke konfigurasi bersama.
+   *
+   * Nama modelnya argumen proses tersendiri, bukan potongan baris shell,
+   * dan tt_status.py memeriksanya lagi sebelum menulis. Penyedia utamanya
+   * tidak disentuh: memilih model Gemini tidak memindahkan pekerjaan dari
+   * OpenRouter.
+   */
+  fun setGeminiModel(context: Context, model: String): TermuxLaunchResult =
+    dispatchRunCommand(
+      context = context,
+      commandPath = "/data/data/com.termux/files/usr/bin/python3",
+      arguments = arrayOf("$TERMUX_BIN/tt_status.py", "--set-gemini-model", model,
+                          "--app-package", context.packageName),
+      runInBackground = true,
+      successTitle = "Model Gemini Disimpan ke Sakelar Bersama",
+      successMessage = "Termux menulis models.gemini ke " +
+        "~/.ter-family/ai-providers.json, kolom lain tidak disentuh, lalu " +
+        "mengirim keadaan sakelarnya balik.",
+      commandPreview = "python3 ~/bin/tt_status.py --set-gemini-model $model",
+    )
 
   fun setupAndCheckDependencies(context: Context): TermuxLaunchResult {
     val script =
@@ -389,7 +434,7 @@ object TermuxRunner {
           fi
         done
         echo "Skrip di ~/bin/:"
-        for f in termux-url-opener tt_subtitles.py translate_ai.py srt_to_ass.py make_metadata.py tt_status.py; do
+        for f in termux-url-opener tt_subtitles.py translate_ai.py srt_to_ass.py make_metadata.py tt_status.py ter_ai.py; do
           if [ -x "§HOME/bin/§f" ]; then
             version="§(grep -a -m1 -o 'TT_SCRIPTS_VERSION[^0-9]*[0-9][0-9.]*' "§HOME/bin/§f" 2>/dev/null | sed 's/.*TT_SCRIPTS_VERSION[^0-9]*//' | sed 's/\.§//')"
             echo "  [OK] ~/bin/§f versi §version"
@@ -399,6 +444,11 @@ object TermuxRunner {
             echo "  [BELUM ADA] ~/bin/§f, pakai tombol Sebarkan Skrip di aplikasi"
           fi
         done
+        if [ -f ~/.ter-family/ter_ai.py ]; then
+          echo "  [OK] ~/.ter-family/ter_ai.py (modul bersama keluarga Ter)"
+        else
+          echo "  [BELUM ADA] ~/.ter-family/ter_ai.py, tombol Sebarkan Skrip ikut menyebarkannya"
+        fi
         if [ -f ~/fonts/Montserrat.ttf ]; then
           echo "  [OK] ~/fonts/Montserrat.ttf"
         else
@@ -428,7 +478,7 @@ object TermuxRunner {
   }
 
   /**
-   * Sebarkan enam skrip dari assets dan font Montserrat bawaan aplikasi.
+   * Sebarkan skrip TermuxTube dan modul bersama dari assets dan font Montserrat bawaan aplikasi.
    *
    * Pemeriksaan versinya dilakukan di tablet sebelum satu berkas pun diubah:
    * kalau ada skrip tablet yang lebih baru daripada skrip aplikasi, seluruh
@@ -437,7 +487,7 @@ object TermuxRunner {
    *
    * Muatan dikompresi gzip sebelum Base64. Selain lebih kecil, ini menjaga
    * satu argumen perintah tetap jauh di bawah batas ukuran argumen proses,
-   * yang gampang terlampaui kalau enam skrip dan satu font dikirim mentah.
+   * yang gampang terlampaui kalau semua skrip dan satu font dikirim mentah.
    */
   fun deployAllScripts(context: Context): TermuxLaunchResult {
     val scripts =
@@ -460,6 +510,14 @@ object TermuxRunner {
         null
       }
 
+    if (scripts.none { it.fileName == "ter_ai.py" }) {
+      return TermuxLaunchResult.Error(
+        title = "Modul Bersama Belum Ada di APK Ini",
+        message = "APK ini belum membawa ter_ai.py, jadi sakelar AI dan kabar " +
+          "ke TerIntegrasi tidak akan jalan. Ini build yang belum lengkap; pakai APK finalnya.",
+        commandPreview = "deploy assets/scripts/* -> ~/bin/",
+      )
+    }
     val script = buildString {
       appendLine(deployPreamble())
       scripts.forEach { appendLine("check_existing '${it.fileName}'") }
@@ -487,7 +545,9 @@ object TermuxRunner {
       successMessage =
         "Termux memeriksa versi skrip yang sudah ada dulu. Skrip tablet yang lebih baru " +
           "tidak akan ditimpa, berkas lama dicadangkan dengan stempel waktu, dan font " +
-          "Montserrat ikut dipasang ke ~/fonts/. Hasil pemeriksaannya tampil di terminal Termux.",
+          "Montserrat ikut dipasang ke ~/fonts/. Modul bersama keluarga Ter ikut disebarkan ke " +
+          "~/.ter-family/, kecuali tablet sudah punya yang lebih baru dari aplikasi lain. " +
+          "Hasil pemeriksaannya tampil di terminal Termux.",
       commandPreview =
         "deploy ${scripts.joinToString(", ") { it.fileName }} -> ~/bin/ + Montserrat.ttf -> ~/fonts/",
     )
@@ -505,6 +565,16 @@ object TermuxRunner {
       BACKUP_DIR="§BIN_DIR/backup-§STAMP"
       REFUSED=0
       FAILED=0
+      FAM_DIR="§HOME/.ter-family"
+      module_version() {
+        [ -f "§1" ] || return 0
+        sed -n 's/^TER_AI_VERSION = "\([0-9][0-9A-Za-z.\-]*\)".*/\1/p' "§1" | head -n 1
+      }
+      # Versi modul bersama yang sudah ada dibaca sebelum satu berkas pun
+      # diubah, persis kontraknya. Aplikasi yang lebih tua tidak boleh
+      # memundurkan fondasi bersama, dan keputusannya tidak boleh bergantung
+      # pada keadaan sesudah deploy ini sendiri mulai menulis.
+      FAM_OLD="§(module_version "§FAM_DIR/ter_ai.py")"
       pause_end() { read -r -p 'Tekan Enter untuk selesai...' _ || true; }
       echo "=== TermuxTube: Sebarkan Skrip Versi §TT_NEW_VERSION ==="
       echo "Memeriksa skrip yang sudah ada di tablet..."
@@ -517,6 +587,14 @@ object TermuxRunner {
       check_existing() {
         name="§1"
         target="§BIN_DIR/§name"
+        if [ "§name" = "ter_ai.py" ]; then
+          # Modul bersama punya versinya sendiri dan tidak ikut gerbang
+          # tolak TermuxTube: yang lebih baru di ~/.ter-family/ dilewati
+          # nanti dengan pesan, bukan menggagalkan deploy skrip ini.
+          if [ -f "§target" ]; then echo "  ter_ai.py: salinan jaring pengaman sudah ada, akan diganti (dicadangkan dulu)"
+          else echo "  ter_ai.py: belum ada, akan dipasang"; fi
+          return
+        fi
         if [ -f "§target" ]; then
           current="§(extract_version "§target")"
           if [ -n "§current" ] && version_gt "§current" "§TT_NEW_VERSION"; then
@@ -554,6 +632,10 @@ object TermuxRunner {
         fi
         chmod +x "§tmp"
         mv "§tmp" "§target"
+        if [ "§name" = "ter_ai.py" ]; then
+          echo "[OK] ~/bin/ter_ai.py versi §(module_version "§target") (jaring pengaman)"
+          return
+        fi
         installed="§(extract_version "§target")"
         if [ "§installed" = "§TT_NEW_VERSION" ]; then
           echo "[OK] ~/bin/§name versi §installed"
@@ -595,22 +677,54 @@ object TermuxRunner {
       """
     )
 
-  private fun deployEpilogue(): String =
-    shell(
-      """
-      echo ""
-      if [ -d "§BACKUP_DIR" ]; then
-        echo "Cadangan berkas lama ada di §BACKUP_DIR"
+  /**
+   * Sebarkan modul bersama ke ~/.ter-family/, tanpa memundurkannya.
+   *
+   * Tiap aplikasi keluarga Ter membawa salinan ter_ai.py yang sama persis,
+   * jadi tablet bisa saja sudah punya yang lebih baru dari aplikasi lain.
+   * Deploy yang lebih tua melewati modulnya dengan pesan yang jelas, bukan
+   * menimpanya dan bukan menggagalkan deploy skrip TermuxTube sendiri. Yang
+   * lebih tua atau sama dicadangkan ke ~/.ter-family/backup-<stempel>/ dulu,
+   * ditulis ke berkas sementara, baru dipindahkan.
+   */
+  private fun deploySharedModule() = shell(
+    """
+    echo ""
+    echo "Modul bersama keluarga Ter (~/.ter-family/ter_ai.py)..."
+    mkdir -p "§FAM_DIR"
+    FAM_NEW="§(module_version "§BIN_DIR/ter_ai.py")"
+    if [ -z "§FAM_NEW" ]; then
+      echo "[GAGAL] ter_ai.py dari aplikasi ini tidak menyatakan versinya, jadi modul bersama tidak diubah."
+      FAILED=1
+    elif [ -n "§FAM_OLD" ] && version_gt "§FAM_OLD" "§FAM_NEW"; then
+      echo "[LEWATI] Modul bersama di tablet versi §FAM_OLD, lebih baru daripada §FAM_NEW dari aplikasi ini. Tidak ditimpa."
+    else
+      if [ -f "§FAM_DIR/ter_ai.py" ]; then
+        mkdir -p "§FAM_DIR/backup-§STAMP"
+        cp -p "§FAM_DIR/ter_ai.py" "§FAM_DIR/backup-§STAMP/ter_ai.py"
       fi
-      if [ "§FAILED" -ne 0 ]; then
-        echo "Ada berkas yang gagal dipasang. Baca pesan [GAGAL] di atas sebelum menjalankan job."
-        pause_end
-        exit 1
-      fi
-      echo "Selesai. Enam skrip versi §TT_NEW_VERSION dan font Montserrat sudah di tempatnya."
+      cp "§BIN_DIR/ter_ai.py" "§FAM_DIR/ter_ai.py.tmp.§§"
+      mv "§FAM_DIR/ter_ai.py.tmp.§§" "§FAM_DIR/ter_ai.py"
+      echo "[OK] ~/.ter-family/ter_ai.py versi §FAM_NEW"
+    fi
+    """,
+  )
+
+  private fun deployEpilogue(): String = deploySharedModule() + "\n" + shell(
+    """
+    echo ""
+    if [ -d "§BACKUP_DIR" ]; then
+      echo "Cadangan berkas lama ada di §BACKUP_DIR"
+    fi
+    if [ "§FAILED" -ne 0 ]; then
+      echo "Ada berkas yang gagal dipasang. Baca pesan [GAGAL] di atas sebelum menjalankan job."
       pause_end
-      """
-    )
+      exit 1
+    fi
+    echo "Selesai. Skrip TermuxTube versi §TT_NEW_VERSION, modul bersama, dan font Montserrat sudah di tempatnya."
+    pause_end
+    """,
+  )
 
   /**
    * Sinkronkan API key ke ~/.bashrc Termux, termasuk menghapus key yang
@@ -620,9 +734,8 @@ object TermuxRunner {
   fun syncApiKeysToBashrc(context: Context, settings: UserSettings): TermuxLaunchResult {
     val keysMap =
       buildString {
-        append("GEMINI_API_KEY=").appendLine(settings.geminiApiKey.trim())
-        append("OPENAI_API_KEY=").appendLine(settings.openaiApiKey.trim())
-        append("GROQ_API_KEY=").appendLine(settings.groqApiKey.trim())
+        append("GEMINI_API_KEY=").appendLine(settings.geminiApiKey.trim() + "\n")
+        append("OPENROUTER_API_KEY=" + settings.openrouterApiKey.trim() + "\n")
       }
     val payloadB64 = Base64.encodeToString(keysMap.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
@@ -637,7 +750,9 @@ object TermuxRunner {
               existing = f.read()
 
       payload = base64.b64decode("$payloadB64").decode("utf-8")
-      known = ["GEMINI_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY"]
+      # Key OpenAI/Groq lama sengaja tidak disentuh: keduanya keluar dari
+      # jalur aktif, tetapi menghapus key ulil bukan keputusan aplikasi.
+      known = ["GEMINI_API_KEY", "OPENROUTER_API_KEY"]
       values = {k: "" for k in known}
       for line in payload.splitlines():
           if "=" in line:

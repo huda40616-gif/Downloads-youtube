@@ -6,16 +6,16 @@ import android.os.Bundle
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.SettingsRepository
-import com.example.model.AiProvider
 import com.example.model.AutomationMode
 import com.example.model.AutomationRequest
 import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.JobStatus
-import com.example.model.ModelConfig
+import com.example.model.ModelNames
 import com.example.model.OutputMode
 import com.example.model.SubtitleStyle
 import com.example.model.TermuxLaunchResult
 import com.example.model.UserSettings
+import com.example.termux.AiSharedParser
 import com.example.termux.JobProgressParser
 import com.example.termux.TerClipperLink
 import com.example.termux.TermuxResultReceiver
@@ -59,7 +59,7 @@ class TermuxTubeUnitTest {
   }
 
   @Test
-  fun `enam skrip ada di assets dan semuanya memuat penanda versi`() {
+  fun `tujuh berkas ada di assets dan semuanya memuat penanda versi`() {
     val scripts = TermuxScripts.loadAll(context)
     assertEquals(
       listOf(
@@ -68,21 +68,25 @@ class TermuxTubeUnitTest {
         "translate_ai.py",
         "srt_to_ass.py",
         "make_metadata.py",
+        "ter_ai.py",
         "tt_status.py",
       ),
       scripts.map { it.fileName },
     )
     scripts.forEach { script ->
       assertTrue("${script.fileName} kosong", script.content.isNotBlank())
-      assertTrue(
-        "${script.fileName} tidak memuat ${TermuxScripts.VERSION_MARKER}",
-        script.content.contains(TermuxScripts.VERSION_MARKER),
-      )
-      assertEquals(
-        "${script.fileName} versinya tidak sama dengan versi yang disebarkan aplikasi",
-        TermuxScripts.SCRIPTS_VERSION,
-        script.version,
-      )
+      if (script.fileName == "ter_ai.py") {
+        // Modul bersama punya versinya sendiri, bukan versi TermuxTube.
+        assertTrue(script.content.contains("TER_AI_VERSION"))
+        assertFalse(script.content.contains(TermuxScripts.VERSION_MARKER))
+        assertEquals("1.0.0", script.version)
+      } else {
+        assertTrue(
+          "${script.fileName} tidak memuat ${TermuxScripts.VERSION_MARKER}",
+          script.content.contains(TermuxScripts.VERSION_MARKER),
+        )
+        assertEquals(TermuxScripts.SCRIPTS_VERSION, script.version)
+      }
       assertEquals("~/bin/${script.fileName}", script.remotePath)
     }
   }
@@ -101,35 +105,37 @@ class TermuxTubeUnitTest {
   }
 
   @Test
-  fun `model pensiun dimigrasikan dan model hidup dibiarkan`() {
-    // Nama generasi lama disusun dari potongan supaya pencarian repo untuk
-    // model pensiun tetap bersih dan hanya menemukan pelanggaran sungguhan.
+  fun `nama model diperiksa bentuknya tanpa menyimpan bawaan`() {
     val retired = "gemini-" + "2.5-flash"
-    val retiredPro = "gemini-" + "2.5-pro"
-    val retiredOlder = "gemini-" + "1.5-flash"
+    assertTrue(ModelNames.isRetiredModel(retired))
+    assertTrue(ModelNames.isRetiredModel("gemini-pro"))
+    assertFalse(ModelNames.isRetiredModel("gemini-4.0-flash"))
+    assertEquals("gemini-4.0-flash", ModelNames.clean("models/gemini-4.0-flash"))
+    assertEquals("", ModelNames.clean("ada spasi"))
+    assertEquals("", ModelNames.clean(""))
+  }
 
-    assertEquals(ModelConfig.GEMINI_DEFAULT_MODEL, ModelConfig.migrate(AiProvider.GEMINI, retired))
-    assertEquals(ModelConfig.GEMINI_DEFAULT_MODEL, ModelConfig.migrate(AiProvider.GEMINI, retiredPro))
-    assertEquals(ModelConfig.GEMINI_DEFAULT_MODEL, ModelConfig.migrate(AiProvider.GEMINI, retiredOlder))
-    assertEquals(ModelConfig.GEMINI_DEFAULT_MODEL, ModelConfig.migrate(AiProvider.GEMINI, "gemini-pro"))
-    assertEquals(ModelConfig.GEMINI_DEFAULT_MODEL, ModelConfig.migrate(AiProvider.GEMINI, ""))
-    assertEquals(ModelConfig.GEMINI_DEFAULT_MODEL, ModelConfig.migrate(AiProvider.GEMINI, null))
+  @Test
+  fun `kabar sakelar AI dibaca apa adanya dan tanpa key`() {
+    val json = """{"version":1,"ai":{"provider":"openrouter",
+      "provider_name":"OpenRouter","model":"vendor/pilihan","fallback_model":"",
+      "source":"konfigurasi","config_exists":true,"module_version":"1.0.0",
+      "models":{"gemini":"gemini-pilihan","openrouter":"vendor/pilihan"}},
+      "key_present":{"gemini":true,"openrouter":false},"ts":1}"""
+    val ai = AiSharedParser.parseBase64Payload(payload(json), 123L)!!.first
+    assertEquals("openrouter", ai.provider)
+    assertEquals("vendor/pilihan", ai.model)
+    assertEquals("gemini-pilihan", ai.geminiModel)
+    assertEquals(false, ai.keyPresent)
+    assertEquals(123L, ai.receivedAtMillis)
+    assertNull(AiSharedParser.parseJson("""{"version":2}"""))
+    assertNull(AiSharedParser.parseJson("bukan json"))
+  }
 
-    // Model yang masih hidup, termasuk pilihan kustom pengguna, tidak disentuh.
-    assertEquals(ModelConfig.GEMINI_FALLBACK_MODEL, ModelConfig.migrate(AiProvider.GEMINI, ModelConfig.GEMINI_FALLBACK_MODEL))
-    assertEquals("gemini-4.0-flash", ModelConfig.migrate(AiProvider.GEMINI, "models/gemini-4.0-flash"))
-    assertEquals("gpt-4o-mini", ModelConfig.migrate(AiProvider.OPENAI, "gpt-4o-mini"))
-    assertFalse(ModelConfig.isRetiredModel(ModelConfig.GEMINI_DEFAULT_MODEL))
-
-    // Cadangan tidak boleh sama dengan model utama.
-    assertEquals(
-      ModelConfig.GEMINI_FALLBACK_MODEL,
-      ModelConfig.effectiveFallback(AiProvider.GEMINI, ModelConfig.GEMINI_DEFAULT_MODEL, ModelConfig.GEMINI_DEFAULT_MODEL),
-    )
-    assertEquals(
-      ModelConfig.GEMINI_DEFAULT_MODEL,
-      ModelConfig.effectiveFallback(AiProvider.GEMINI, ModelConfig.GEMINI_FALLBACK_MODEL, ModelConfig.GEMINI_FALLBACK_MODEL),
-    )
+  @Test
+  fun `mode 5 tinggal nama lama untuk riwayat`() {
+    assertEquals(5, AutomationMode.TRANSCRIPT_LEGACY_5.code)
+    assertTrue(AutomationMode.TRANSCRIPT_LEGACY_5.producesIndonesianSubtitles)
   }
 
   @Test
@@ -303,9 +309,6 @@ class TermuxTubeUnitTest {
         jobId = "job-uji",
         url = "https://youtu.be/dQw4w9WgXcQ",
         mode = AutomationMode.ARAB_FILM,
-        provider = AiProvider.GEMINI,
-        model = ModelConfig.GEMINI_DEFAULT_MODEL,
-        fallbackModel = ModelConfig.GEMINI_FALLBACK_MODEL,
         subLang = DEFAULT_TRANSCRIPT_LANG,
         subtitleStyle = SubtitleStyle.CINEMATIC,
         outputMode = OutputMode.SOFTSUB,
@@ -315,9 +318,6 @@ class TermuxTubeUnitTest {
       TermuxRunner.buildAutomationCommandPreview(request, UserSettings(), "com.contoh.aplikasi")
     listOf(
       "--mode 6",
-      "--provider gemini",
-      "--model ${ModelConfig.GEMINI_DEFAULT_MODEL}",
-      "--fallback-model ${ModelConfig.GEMINI_FALLBACK_MODEL}",
       "--lang ar,ar-orig",
       "--style cinematic",
       "--batch-size 60",
@@ -326,6 +326,10 @@ class TermuxTubeUnitTest {
       "--app-package com.contoh.aplikasi",
       "--job-id job-uji",
     ).forEach { expected -> assertTrue("pratinjau tidak memuat $expected: $preview", preview.contains(expected)) }
+    // Penyedia dan model bukan lagi keputusan aplikasi.
+    listOf("--provider", "--model", "--fallback-model").forEach {
+      assertFalse("pratinjau masih mengirim $it: $preview", preview.contains(it))
+    }
   }
 
   @Test
@@ -338,9 +342,6 @@ class TermuxTubeUnitTest {
             jobId = "job-uji",
             url = "https://youtu.be/dQw4w9WgXcQ",
             mode = AutomationMode.ARAB_FILM,
-            provider = AiProvider.GEMINI,
-            model = ModelConfig.GEMINI_DEFAULT_MODEL,
-            fallbackModel = ModelConfig.GEMINI_FALLBACK_MODEL,
             subLang = DEFAULT_TRANSCRIPT_LANG,
             subtitleStyle = SubtitleStyle.CINEMATIC,
             outputMode = OutputMode.SOFTSUB,

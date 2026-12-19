@@ -30,7 +30,7 @@ data class JobProgressEvent(
   val resultTitle: String = "",
   /** Film yang dilayani pekerjaan pilihan ini; kosong untuk job utama. */
   val parentJobId: String = "",
-  /** "move" atau "result" untuk pekerjaan pilihan; kosong untuk job utama. */
+  /** "metadata", "move", atau "result" untuk pekerjaan pilihan; kosong untuk job utama. */
   val jobKind: String = "",
 ) {
   /** Pekerjaan pilihan tidak pernah menentukan nasib job utamanya. */
@@ -41,7 +41,7 @@ data class JobProgressEvent(
   val resultJobId: String
     get() = parentJobId.ifBlank { jobId }
 
-  companion object { val OPTIONAL_KINDS = setOf("move", "result") }
+  companion object { val OPTIONAL_KINDS = setOf("move", "result", "metadata") }
 
   val isTerminal: Boolean
     get() = state == JobStatus.DONE || state == JobStatus.FAILED

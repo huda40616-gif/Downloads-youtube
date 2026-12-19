@@ -124,7 +124,7 @@ class StatusTest(unittest.TestCase):
             record = os.path.join(folder, "args.txt")
             fake_am = os.path.join(folder, "am")
             with open(fake_am, "w") as f:
-                f.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + record + "\n")
+                f.write('#!/bin/sh\nprintf "%s\\n" "$@" >> ' + record + "\n")
             os.chmod(fake_am, os.stat(fake_am).st_mode | stat.S_IEXEC)
             tt_status.send_progress("job-9", "running", "download", "Mengunduh",
                                     percent=41.25, app_package="com.example.app",
@@ -136,6 +136,15 @@ class StatusTest(unittest.TestCase):
                                     "-p", "com.example.app", "--es", "payload_b64"])
         payload = json.loads(base64.b64decode(args[7]))
         self.assertEqual((payload["job_id"], payload["percent"]), ("job-9", 41.2))
+        # Kabar kedua ke TerIntegrasi, dari pintu yang sama.
+        self.assertEqual(args[8:15], ["broadcast", "-a",
+                                      "id.ulil.terintegrasi.FAMILY_EVENT",
+                                      "-p", "id.ulil.terintegrasi",
+                                      "--es", "payload_b64"])
+        family = json.loads(base64.b64decode(args[15]))
+        self.assertEqual((family["v"], family["app"], family["job_kind"],
+                          family["percent"]),
+                         (1, "termuxtube", "main", 41.2))
 
     def test_missing_am_is_silent_but_status_json_is_still_written(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -168,20 +177,20 @@ class StatusTest(unittest.TestCase):
             data = json.load(open(done, encoding="utf-8"))
         self.assertEqual(data["video_id"], "abc123")
         self.assertEqual(data["outputs"], ["/dl/film.mkv"])
-        self.assertEqual(data["scripts_version"], "2.3.0")
+        self.assertEqual(data["scripts_version"], "2.4.0")
 
     def test_script_version_markers_are_present_verbatim(self):
         scripts = os.path.join(os.path.dirname(os.path.abspath(tt_status.__file__)))
         opener = open(os.path.join(scripts, "termux-url-opener"), encoding="utf-8").read()
-        self.assertIn('TT_SCRIPTS_VERSION="2.3.0"', opener)
-        self.assertEqual(tt_status.TT_SCRIPTS_VERSION, "2.3.0")
+        self.assertIn('TT_SCRIPTS_VERSION="2.4.0"', opener)
+        self.assertEqual(tt_status.TT_SCRIPTS_VERSION, "2.4.0")
         # Semua skrip Python membawa penanda yang sama persis: aplikasi
         # membacanya sebelum menimpa apa pun di tablet, dan satu skrip yang
         # tertinggal berarti satu skrip yang bisa ditimpa versi lebih tua.
         for name in ("tt_status.py", "tt_subtitles.py", "translate_ai.py",
                      "srt_to_ass.py", "make_metadata.py"):
             self.assertIsNotNone(
-                re.search(r'^TT_SCRIPTS_VERSION = "2\.3\.0"$',
+                re.search(r'^TT_SCRIPTS_VERSION = "2\.4\.0"$',
                           open(os.path.join(scripts, name), encoding="utf-8").read(),
                           re.M), name)
 

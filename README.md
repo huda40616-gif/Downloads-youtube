@@ -2,7 +2,7 @@
 
 TermuxTube mengubah film Arab dari YouTube menjadi film dengan subtitle Bahasa
 Indonesia, seluruhnya di tablet Android. Aplikasinya sendiri tidak mengunduh
-atau menerjemahkan apa pun: ia mengatur enam skrip yang jalan di Termux, lalu
+atau menerjemahkan apa pun: ia mengatur enam skripnya sendiri plus modul bersama keluarga Ter di Termux, lalu
 menampilkan kabar yang dikirim skrip itu kembali.
 
 Hasil bawaannya softsub MKV, karena itu selesai dalam hitungan detik setelah
@@ -46,7 +46,7 @@ aplikasi Termux:API kalau ingin notifikasi Termux. Setelah itu:
    yt-dlp. `termux-am` itu wajib: lewat perintah `am` itulah skrip mengirim
    kabar progress ke aplikasi. Tidak ada SDK AI yang dipasang, karena skrip
    terjemahannya hanya memakai Python bawaan.
-4. Tekan **Sebarkan Skrip**. Enam skrip dari aplikasi masuk ke `~/bin/` dan
+4. Tekan **Sebarkan Skrip**. Tujuh berkas dari aplikasi masuk ke `~/bin/`, modul bersama `ter_ai.py` ikut disebarkan ke `~/.ter-family/`, dan
    font Montserrat masuk ke `~/fonts/`. Termux memeriksa versi yang sudah ada
    lebih dulu, jadi skrip tablet yang lebih baru tidak akan ditimpa, dan
    berkas lama selalu dicadangkan ke `~/bin/backup-<stempel-waktu>/`.
@@ -63,8 +63,8 @@ tab Beranda. Pilih hasilnya, lalu tekan tombol mulai.
 | Mode | Hasil |
 | --- | --- |
 | 6 | Film Arab + subtitle Indonesia, softsub MKV atau hardsub |
-| 4 | Subtitle Indonesia saja lewat Gemini, tanpa mengunduh video |
-| 5 | Subtitle Indonesia saja lewat OpenAI atau Groq |
+| 4 | Subtitle Indonesia saja, tanpa mengunduh video |
+| 5 | Nama lama mode 4; riwayat lama tetap bisa dijalankan, layar tidak menawarkannya lagi |
 | 3 | Video plus transkrip Arab aslinya |
 | 1 | Video saja |
 | 2 | Audio MP3 dari sumber terbaik yang tersedia |
@@ -149,7 +149,7 @@ juga tidak mendapat tombol, karena aplikasi tidak pernah menyimpan path
 berkas persisnya dan tidak akan menebaknya dari judul; untuk hasil lama,
 buka TerClipper lalu tekan **Cari Hasil TermuxTube**.
 
-APK v2.2.0 dan v2.3.0 tidak ikut sebagai berkas biner di branch ini, karena jalur
+APK v2.2.0 sampai v2.4.0 tidak ikut sebagai berkas biner di branch ini, karena jalur
 unggahan yang tersedia hanya menerima berkas teks dan APK-nya melewati batas
 ukuran langsung. Pemilik repo bisa mengunggah APK-nya ke `releases/` lewat
 **Add file → Upload files**, atau melampirkannya ke GitHub Release.
@@ -198,6 +198,68 @@ aplikasi dan skrip, model bawaan dan cadangan, gaya subtitle, kualitas,
 bentuk hasil, penyedia, mode, dan preset batch. Kenaikan versi ke 2.3.0 tidak
 membatalkan checkpoint terjemahan, karena sidik jari checkpoint hanya isi
 transkripnya; itu dibuktikan tes, bukan diasumsikan.
+
+## v2.4.0: kabar langsung TerIntegrasi dan sakelar AI bersama
+
+**Tiap pekerjaan mengabari TerIntegrasi saat itu juga.** `tt_status.py` adalah
+pintu yang sama untuk dua kabar: `TT_PROGRESS` lama tidak berubah nama atau
+artinya, lalu kabar kedua yang kecil (`FAMILY_EVENT`, payload v1, paling
+banyak 6.000 byte, satu extra) diarahkan eksplisit ke paket TerIntegrasi.
+Unduh, transkrip, terjemahan, burn, salinan hasil, dan kegagalan semuanya
+keluar dari pintu itu. Kegagalan yang tidak meninggalkan satu berkas pun —
+video tidak bisa diakses, key belum ada, job manual tanpa ID dari aplikasi —
+tetap tercatat saat itu juga, bukan hilang sampai pemindaian berikutnya.
+Metadata, pindah SD manual, dan minta ulang hasil memakai `job_kind`
+sendiri, tidak ikut persen keberhasilan, dan menyebut `parent_job_id` filmnya.
+Persen hanya ikut bila nyata; menunggu AI mengirim `null`, bukan angka lama
+yang seolah masih bergerak.
+
+**Penyedia AI bukan lagi pilihan TermuxTube.** Terjemahan dan metadata memakai
+`AiClient` dari `ter_ai.py`, yang membaca `~/.ter-family/ai-providers.json`.
+Gemini bawaannya, OpenRouter pilihan sadar lewat sakelar TerIntegrasi, satu
+key per penyedia, tanpa rotasi dan tanpa pindah diam-diam. OpenAI dan Groq
+sudah keluar dari jalur aktif; key lamanya tidak dihapus dari tablet, hanya
+tidak dipakai lagi, dan mode 5 tinggal nama lama mode 4. Argumen lama
+`--provider` dan `--model` masih diterima supaya pemanggilan manual lama tidak
+patah, tetapi diabaikan dengan pesan yang jelas.
+
+Layar Beranda dan Pengaturan menampilkan penyedia, model, sumber pilihan, dan
+ada tidaknya key dari kabar `TT_AI_CONFIG` yang dikirim skrip sesudah membaca
+sakelar sungguhan. Sebelum pernah terbaca, layarnya bilang belum terbaca,
+bukan menebak. Tombolnya mengarahkan ke TerIntegrasi untuk mengganti penyedia.
+**Cek model aktif** tetap ada, dan memilih model Gemini di sana menulis
+`models.gemini` ke konfigurasi bersama tanpa menyentuh penyedia utama atau
+kolom lain.
+
+**Limitnya jujur.** HTTP 429 menghormati `Retry-After` sebagai lantai tunggu,
+empat kali, lalu berhenti dengan pilihanmu: tunggu dan lanjutkan dari
+checkpoint, atau pindah penyedia lewat sakelar. Error permanen berhenti
+seketika. Key tinggal di Termux dan tidak muncul di log, payload kabar, URL,
+pesan error, atau argumen proses; tesnya memeriksa semuanya dengan key tiruan
+yang sengaja dibocorkan server tiruan.
+
+Deploy membaca `TER_AI_VERSION` di `~/.ter-family/` sebelum mengubah apa pun.
+Modul tablet yang lebih baru dilewati dengan pesan, bukan ditimpa dan bukan
+menggagalkan deploy skrip TermuxTube; yang lebih tua atau sama dicadangkan ke
+`~/.ter-family/backup-<stempel>/` lalu dipasang lewat berkas sementara.
+
+**Belum terverifikasi di tablet sama sekali.** Yang terbukti di mesin
+pengembangan: 129 tes Python lolos, termasuk shell deploy sungguhan dari
+`TermuxRunner.kt`, argumen `am` tiruan, dan URL yang benar-benar dipakai
+transport tiruan sesudah sakelar dipindah. Tes Kotlin-nya 21 dan terkompilasi,
+tetapi Robolectric tidak bisa jalan di mesin ini karena android-all-nya tidak
+ada di cache dan daemon Gradle tidak bisa bicara lewat loopback, jadi jangan
+baca angka itu sebagai 21 tes yang lolos. APK v2.4.0 karena itu dirakit dari
+komponen toolchain yang sama — compiler Kotlin 2.4.21 dengan plugin Compose,
+`aapt2` dengan ID resource stabil build sebelumnya, `d8`, `zipalign`,
+`apksigner` dengan keystore yang sama — dan resource-nya terbukti sama persis
+berkas per berkas dengan v2.3.0. Build Gradle biasa tetap jalan yang benar
+begitu mesinnya sehat.
+
+Uji tablet terkecilnya: pindahkan sakelar di TerIntegrasi, jalankan satu video
+pendek di TermuxTube dengan TerIntegrasi ditutup, lalu buka TerIntegrasi.
+Lognya harus memuat pekerjaan itu sekali, bertanda kabar langsung, dan
+pemindaian sesudahnya tidak boleh menambah catatan kedua.
 
 ## Batas yang perlu kamu tahu
 
@@ -249,10 +311,12 @@ python3 -m unittest discover -s tests -v
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-Nama model AI hanya ada di satu tempat, `ModelConfig`, dan model Gemini tetap
-bisa ditimpa dari Pengaturan. Versi skrip ditandai `TT_SCRIPTS_VERSION` di
-dalam skripnya sendiri; naikkan nomor itu bersama `versionCode` dan
-`versionName` setiap rilis.
+Nama model AI bawaan hanya ada di satu tempat, `ter_ai.py`, modul bersama
+keluarga Ter; tes penjaga menggagalkan salinan nama itu di Kotlin atau skrip
+TermuxTube. Versi skrip ditandai `TT_SCRIPTS_VERSION` di dalam skripnya
+sendiri; naikkan nomor itu bersama `versionCode` dan `versionName` setiap
+rilis. Modul bersama punya `TER_AI_VERSION` sendiri dan salinannya harus sama
+persis kata per kata dengan kanonis keluarga.
 
 CI menyimpan satu keystore debug yang tetap lewat cache, supaya APK berikutnya
 bisa menimpa instalasi sebelumnya tanpa menghapus pengaturan. Cache GitHub

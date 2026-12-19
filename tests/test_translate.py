@@ -49,7 +49,7 @@ class ErrorPolicyTest(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("gemini-lama", message)
         self.assertIn("pensiun", message)
-        self.assertIn("Cek model", message)
+        self.assertIn("Pengaturan", message)
 
     def test_401_and_400_are_not_retried_or_split(self):
         for status in (400, 401, 403):
@@ -195,24 +195,20 @@ class RequestShapeTest(unittest.TestCase):
         self.assertNotIn("key-tiruan", server.calls[0]["url"])
         self.assertEqual(server.calls[0]["headers"]["x-goog-api-key"], "key-tiruan")
 
-    def test_openai_and_groq_use_plain_http_chat(self):
-        for provider, host in (("openai", "api.openai.com"),
-                               ("groq", "api.groq.com")):
-            server = FakeServer(echo_handler())
-            result = make_translator(server, provider=provider, model="m",
-                                     fallback_model=None).translate(cues(2))
-            self.assertEqual(len(result), 2)
-            self.assertIn(host, server.calls[0]["url"])
-            self.assertEqual(server.calls[0]["headers"]["Authorization"],
-                             "Bearer key-tiruan")
+    def test_openrouter_uses_plain_http_chat(self):
+        server = FakeServer(echo_handler())
+        result = make_translator(server, provider="openrouter").translate(cues(2))
+        self.assertEqual(len(result), 2)
+        self.assertIn("openrouter.ai", server.calls[0]["url"])
+        self.assertEqual(server.calls[0]["headers"]["Authorization"],
+                         "Bearer key-tiruan")
 
     def test_missing_key_fails_before_any_call(self):
         server = FakeServer(echo_handler())
         env = {k: v for k, v in os.environ.items()
                if k not in ("GEMINI_API_KEY", "GOOGLE_API_KEY")}
-        with unittest.mock.patch.dict(os.environ, env, clear=True):
-            with self.assertRaises(ai.PermanentError):
-                ai.Translator(transport=server)
+        with self.assertRaises(ai.PermanentError):
+            ai.Translator(transport=server, environ={}, bashrc="/tidak/ada")
         self.assertEqual(server.calls, [])
 
     def test_prompt_is_written_for_arabic_film(self):

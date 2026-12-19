@@ -8,14 +8,14 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.model.AiProvider
 import com.example.model.DEFAULT_SUBTITLE_FONT
 import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.JobRecord
 import com.example.model.JobStatus
-import com.example.model.ModelConfig
 import com.example.model.OutputMode
 import com.example.model.UserSettings
+import com.example.termux.AiShared
+import com.example.termux.AiSharedParser
 import com.example.termux.JobProgressEvent
 import com.example.termux.JobProgressParser
 import com.example.termux.VideoMetadata
@@ -50,13 +50,14 @@ class SettingsRepository(private val context: Context) {
 
   private object Keys {
     val GEMINI_KEY_ENC = stringPreferencesKey("gemini_api_key_enc")
-    val OPENAI_KEY_ENC = stringPreferencesKey("openai_api_key_enc")
-    val GROQ_KEY_ENC = stringPreferencesKey("groq_api_key_enc")
+    // Key OpenAI/Groq lama tetap di DataStore dan tidak dihapus; keduanya
+    // cuma keluar dari jalur aktif.
+    val OPENROUTER_KEY_ENC = stringPreferencesKey("openrouter_api_key_enc")
     val BATCH_SIZE = intPreferencesKey("batch_size")
     val SUBTITLE_FONT = stringPreferencesKey("subtitle_font")
     val RUN_IN_BACKGROUND = booleanPreferencesKey("run_in_background")
-    val GEMINI_MODEL = stringPreferencesKey("gemini_model")
-    val GEMINI_FALLBACK_MODEL = stringPreferencesKey("gemini_fallback_model")
+    val AI_SHARED_JSON = stringPreferencesKey("ai_shared_json")
+    val AI_SHARED_AT = stringPreferencesKey("ai_shared_at")
     val JOB_HISTORY_JSON = stringPreferencesKey("job_history_json")
     val WANT_METADATA = booleanPreferencesKey("want_metadata")
     val LAST_METADATA_JSON = stringPreferencesKey("last_metadata_json")
@@ -69,16 +70,10 @@ class SettingsRepository(private val context: Context) {
     context.termuxTubeDataStore.data.map { prefs ->
       UserSettings(
         geminiApiKey = CryptoHelper.decrypt(prefs[Keys.GEMINI_KEY_ENC].orEmpty()),
-        openaiApiKey = CryptoHelper.decrypt(prefs[Keys.OPENAI_KEY_ENC].orEmpty()),
-        groqApiKey = CryptoHelper.decrypt(prefs[Keys.GROQ_KEY_ENC].orEmpty()),
+        openrouterApiKey = CryptoHelper.decrypt(prefs[Keys.OPENROUTER_KEY_ENC].orEmpty()),
         batchSize = prefs[Keys.BATCH_SIZE] ?: 60,
         subtitleFont = migrateFont(prefs[Keys.SUBTITLE_FONT]),
         runInBackground = prefs[Keys.RUN_IN_BACKGROUND] ?: false,
-        geminiModel = ModelConfig.migrate(AiProvider.GEMINI, prefs[Keys.GEMINI_MODEL]),
-        geminiFallbackModel =
-          prefs[Keys.GEMINI_FALLBACK_MODEL]
-            ?.takeIf { it.isNotBlank() && !ModelConfig.isRetiredModel(it) }
-            ?: ModelConfig.GEMINI_FALLBACK_MODEL,
         // Belum pernah dipilih berarti menyala; sesudah itu pilihan tersimpan
         // yang menang, termasuk kalau pengguna mematikannya.
         wantMetadata = prefs[Keys.WANT_METADATA] ?: true,
@@ -109,6 +104,24 @@ class SettingsRepository(private val context: Context) {
     }
 
   /**
+   * Keadaan sakelar AI bersama dari bacaan Termux terakhir. Ini tampilan,
+   * bukan sumber kebenaran: pekerjaan selalu membaca sakelarnya sendiri di
+   * tablet, jadi bacaan lama di sini tidak bisa mengalahkan sakelar baru.
+   */
+  val aiSharedFlow: Flow<AiShared?> =
+    context.termuxTubeDataStore.data.map { prefs ->
+      prefs[Keys.AI_SHARED_JSON]?.takeIf { it.isNotBlank() }
+        ?.let { AiSharedParser.parseJson(it, prefs[Keys.AI_SHARED_AT]?.toLongOrNull() ?: 0) }
+    }
+
+  suspend fun saveAiShared(json: String, receivedAt: Long) {
+    context.termuxTubeDataStore.edit { prefs ->
+      prefs[Keys.AI_SHARED_JSON] = json
+      prefs[Keys.AI_SHARED_AT] = receivedAt.toString()
+    }
+  }
+
+  /**
    * Simpan pengaturan. Hasilnya null kalau berhasil, atau pesan kesalahan
    * kalau enkripsi Keystore gagal. Saat gagal tidak ada yang ditulis sama
    * sekali, jadi pengaturan lama tetap utuh dan aplikasi bisa jujur bilang
@@ -116,9 +129,8 @@ class SettingsRepository(private val context: Context) {
    */
   suspend fun saveSettings(settings: UserSettings): String? {
     val geminiEnc = CryptoHelper.encrypt(settings.geminiApiKey.trim())
-    val openaiEnc = CryptoHelper.encrypt(settings.openaiApiKey.trim())
-    val groqEnc = CryptoHelper.encrypt(settings.groqApiKey.trim())
-    if (geminiEnc == null || openaiEnc == null || groqEnc == null) {
+    val openrouterEnc = CryptoHelper.encrypt(settings.openrouterApiKey.trim())
+    if (geminiEnc == null || openrouterEnc == null) {
       return "Penyimpanan gagal: Android Keystore menolak mengenkripsi API key. " +
         "Tidak ada yang diubah, jadi key lama masih utuh. Coba lagi, dan kalau tetap gagal, " +
         "hapus data aplikasi lalu isi ulang key-nya."
@@ -128,16 +140,10 @@ class SettingsRepository(private val context: Context) {
     val safeFont = settings.subtitleFont.trim().ifEmpty { DEFAULT_SUBTITLE_FONT }
     context.termuxTubeDataStore.edit { prefs ->
       prefs[Keys.GEMINI_KEY_ENC] = geminiEnc
-      prefs[Keys.OPENAI_KEY_ENC] = openaiEnc
-      prefs[Keys.GROQ_KEY_ENC] = groqEnc
+      prefs[Keys.OPENROUTER_KEY_ENC] = openrouterEnc
       prefs[Keys.BATCH_SIZE] = safeBatch
       prefs[Keys.SUBTITLE_FONT] = safeFont
       prefs[Keys.RUN_IN_BACKGROUND] = settings.runInBackground
-      prefs[Keys.GEMINI_MODEL] = ModelConfig.migrate(AiProvider.GEMINI, settings.geminiModel)
-      prefs[Keys.GEMINI_FALLBACK_MODEL] =
-        settings.geminiFallbackModel.trim().takeIf {
-          it.isNotEmpty() && !ModelConfig.isRetiredModel(it)
-        } ?: ModelConfig.GEMINI_FALLBACK_MODEL
       prefs[Keys.WANT_METADATA] = settings.wantMetadata
     }
     return null
@@ -292,8 +298,6 @@ class SettingsRepository(private val context: Context) {
       buildList {
         for (i in 0 until array.length()) {
           val obj = array.getJSONObject(i)
-          val provider =
-            AiProvider.entries.find { it.id == obj.optString("providerId") } ?: AiProvider.GEMINI
           add(
             JobRecord(
               id = obj.optString("id"),
@@ -301,11 +305,11 @@ class SettingsRepository(private val context: Context) {
               title = obj.optString("title"),
               url = obj.optString("url"),
               modeCode = obj.optInt("modeCode", 1),
-              providerId = provider.id,
-              // Riwayat lama menyimpan model yang sudah pensiun. Migrasikan
-              // saat dibaca supaya tombol jalankan ulang tidak menghidupkan
-              // model yang pasti dibalas 404.
-              model = ModelConfig.migrate(provider, obj.optString("model")),
+              // Riwayat adalah catatan, bukan perintah: penyedia dan model
+              // lama tampil apa adanya, dan jalankan ulang membaca sakelar
+              // bersama, jadi model pensiun tidak bisa hidup lagi dari sini.
+              providerId = obj.optString("providerId"),
+              model = obj.optString("model"),
               subLang = migrateSubLang(obj.optString("subLang")),
               subtitleStyleId = obj.optString("subtitleStyleId", "cinematic"),
               commandPreview = obj.optString("commandPreview"),

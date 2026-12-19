@@ -66,9 +66,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GeminiModelCheckState
 import com.example.model.DEFAULT_SUBTITLE_FONT
-import com.example.model.ModelConfig
+import com.example.model.ModelNames
 import com.example.model.TermuxStatus
 import com.example.model.UserSettings
+import com.example.termux.AiShared
 import com.example.termux.TermuxRunner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -87,6 +88,10 @@ fun SettingsScreen(
   onCheckFont: (String) -> Unit,
   modelCheckState: GeminiModelCheckState,
   onCheckGeminiModels: (String) -> Unit,
+  aiShared: AiShared? = null,
+  onReadAiSwitch: () -> Unit = {},
+  onOpenTerIntegrasi: () -> Unit = {},
+  onSaveGeminiModel: (String) -> Unit = {},
   onRequestPermission: () -> Unit,
   onOpenAppInfo: () -> Unit,
   onOpenTermux: () -> Unit,
@@ -94,33 +99,27 @@ fun SettingsScreen(
   contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
   var geminiKey by remember { mutableStateOf(settings.geminiApiKey) }
-  var openaiKey by remember { mutableStateOf(settings.openaiApiKey) }
-  var groqKey by remember { mutableStateOf(settings.groqApiKey) }
+  var openrouterKey by remember { mutableStateOf(settings.openrouterApiKey) }
   var batchSlider by remember { mutableFloatStateOf(settings.batchSize.toFloat()) }
   var fontName by remember { mutableStateOf(settings.subtitleFont) }
-  var geminiModel by remember { mutableStateOf(settings.geminiModel) }
-  var geminiFallbackModel by remember { mutableStateOf(settings.geminiFallbackModel) }
+  var geminiModel by remember { mutableStateOf(aiShared?.geminiModel.orEmpty()) }
 
   LaunchedEffect(settings) {
     geminiKey = settings.geminiApiKey
-    openaiKey = settings.openaiApiKey
-    groqKey = settings.groqApiKey
+    openrouterKey = settings.openrouterApiKey
     batchSlider = settings.batchSize.toFloat()
     fontName = settings.subtitleFont
-    geminiModel = settings.geminiModel
-    geminiFallbackModel = settings.geminiFallbackModel
+  }
+  LaunchedEffect(aiShared?.geminiModel) {
+    if (geminiModel.isBlank()) geminiModel = aiShared?.geminiModel.orEmpty()
   }
 
   val draftSettings =
     settings.copy(
       geminiApiKey = geminiKey.trim(),
-      openaiApiKey = openaiKey.trim(),
-      groqApiKey = groqKey.trim(),
+      openrouterApiKey = openrouterKey.trim(),
       batchSize = batchSlider.roundToInt().coerceIn(10, 200),
       subtitleFont = fontName.trim().ifEmpty { DEFAULT_SUBTITLE_FONT },
-      geminiModel = geminiModel.trim().ifEmpty { ModelConfig.GEMINI_DEFAULT_MODEL },
-      geminiFallbackModel =
-        geminiFallbackModel.trim().ifEmpty { ModelConfig.GEMINI_FALLBACK_MODEL },
     )
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -194,19 +193,17 @@ fun SettingsScreen(
           )
 
           SecretApiKeyField(
-            label = "OPENAI_API_KEY",
-            value = openaiKey,
-            onValueChange = { openaiKey = it },
-            placeholder = "sk-...",
-            testTag = "openai_api_key_input",
+            label = "OPENROUTER_API_KEY",
+            value = openrouterKey,
+            onValueChange = { openrouterKey = it },
+            placeholder = "sk-or-...",
+            testTag = "openrouter_api_key_input",
           )
 
-          SecretApiKeyField(
-            label = "GROQ_API_KEY",
-            value = groqKey,
-            onValueChange = { groqKey = it },
-            placeholder = "gsk_...",
-            testTag = "groq_api_key_input",
+          Text(
+            text = "Dua penyedia keluarga Ter: Gemini bawaannya, OpenRouter pilihan sadar lewat sakelar TerIntegrasi. Satu key per penyedia, tanpa rotasi. Key OpenAI/Groq lama tidak dihapus dari tablet, keduanya cuma keluar dari jalur aktif.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
 
           Row(
@@ -261,6 +258,14 @@ fun SettingsScreen(
         }
       }
 
+      item {
+        com.example.ui.components.AiSharedCard(
+          ai = aiShared,
+          onReadSwitch = onReadAiSwitch,
+          onOpenTerIntegrasi = onOpenTerIntegrasi,
+        )
+      }
+
       // Model Gemini: kolom bebas plus daftar aktif dari API
       item {
         StudioCard {
@@ -270,7 +275,7 @@ fun SettingsScreen(
           )
 
           Text(
-            text = "Bawaannya ${ModelConfig.GEMINI_DEFAULT_MODEL}, cadangannya ${ModelConfig.GEMINI_FALLBACK_MODEL}. Model bisa pensiun kapan saja, jadi kolom ini bebas diisi: kamu tidak perlu menunggu aplikasi baru hanya karena satu nama model dimatikan.",
+            text = "Model bisa pensiun kapan saja, jadi kolom ini bebas diisi. Menyimpannya menulis models.gemini ke konfigurasi bersama di Termux, berkas yang sama dengan sakelar TerIntegrasi, bukan pilihan lokal kedua. Penyedia utamanya tidak ikut berpindah.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -280,7 +285,7 @@ fun SettingsScreen(
             onValueChange = { geminiModel = it },
             modifier = Modifier.fillMaxWidth().testTag("gemini_model_input"),
             label = { Text("Model utama") },
-            placeholder = { Text(ModelConfig.GEMINI_DEFAULT_MODEL) },
+            placeholder = { Text("Nama model dari Cek model aktif") },
             singleLine = true,
             textStyle =
               MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -294,28 +299,9 @@ fun SettingsScreen(
               ),
           )
 
-          OutlinedTextField(
-            value = geminiFallbackModel,
-            onValueChange = { geminiFallbackModel = it },
-            modifier = Modifier.fillMaxWidth().testTag("gemini_fallback_model_input"),
-            label = { Text("Model cadangan (kalau model utama sibuk)") },
-            placeholder = { Text(ModelConfig.GEMINI_FALLBACK_MODEL) },
-            singleLine = true,
-            textStyle =
-              MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-            shape = RoundedCornerShape(12.dp),
-            colors =
-              OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-              ),
-          )
-
-          if (ModelConfig.isRetiredModel(geminiModel)) {
+          if (ModelNames.isRetiredModel(geminiModel)) {
             Text(
-              text = "Model itu generasi lama dan sudah pensiun, jadi API akan membalas 404. Saat disimpan, aplikasi menggantinya dengan ${ModelConfig.GEMINI_DEFAULT_MODEL}.",
+              text = "Model itu generasi lama dan sudah pensiun, jadi API akan membalas 404. Sakelar bersama tidak akan diubah dengan nama ini.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.error,
             )
@@ -349,7 +335,7 @@ fun SettingsScreen(
               }
             }
             OutlinedButton(
-              onClick = { onSaveSettings(draftSettings) },
+              onClick = { onSaveGeminiModel(geminiModel) },
               modifier = Modifier.height(48.dp).testTag("save_gemini_model_button"),
               shape = RoundedCornerShape(12.dp),
             ) {
@@ -375,7 +361,7 @@ fun SettingsScreen(
 
           if (modelCheckState.models.isNotEmpty()) {
             Text(
-              text = "${modelCheckState.models.size} model aktif untuk key ini. Ketuk satu untuk menjadikannya model utama, lalu tekan Simpan.",
+              text = "${modelCheckState.models.size} model aktif untuk key ini. Ketuk satu untuk mengisinya ke kolom, lalu tekan Simpan supaya tertulis ke sakelar bersama.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurface,
             )

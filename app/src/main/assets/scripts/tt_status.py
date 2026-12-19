@@ -27,11 +27,20 @@ Kontrak payload (jangan diubah tanpa mengubah aplikasi)::
 ``outputs`` dan ``result_title`` hanya terisi pada kabar selesai.  Daftarnya
 persis yang juga masuk ``done.json``, jadi aplikasi tidak perlu menebak nama
 berkas dari judul; tombol "Buka di TerClipper" memakai path persis ini.
+
+Sejak v2.4.0 pintu yang sama juga mengirim kabar kedua yang kecil ke
+TerIntegrasi (``FAMILY_EVENT`` payload v1 lewat ``ter_ai.FamilyReporter``),
+karena broadcast yang diarahkan ke paket TermuxTube memang tidak pernah
+diantarkan Android ke aplikasi lain.  Kabar lama tidak berubah nama atau
+artinya sedikit pun.  Kegagalan yang tidak meninggalkan berkas karena itu
+tetap tercatat saat itu juga, pekerjaan pilihan menyebut ``parent_job_id``,
+dan persen hanya ikut bila nyata -- menunggu AI mengirim ``null``.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import base64
 import math
 import re
@@ -41,8 +50,9 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 
-TT_SCRIPTS_VERSION = "2.3.0"
+TT_SCRIPTS_VERSION = "2.4.0"
 
 VALID_STATES = ("running", "done", "failed")
 TERMUX_AM = "/data/data/com.termux/files/usr/bin/am"
@@ -55,6 +65,54 @@ def find_am() -> str | None:
         return found
     if os.path.isfile(TERMUX_AM) and os.access(TERMUX_AM, os.X_OK):
         return TERMUX_AM
+    return None
+
+
+_ter_ai = None
+_ter_ai_error = ""
+
+
+def load_ter_ai(required: bool = False):
+    """Modul bersama keluarga Ter: ~/.ter-family/ dulu, lalu sebelah skrip.
+
+    Salinan di sebelah skrip ini adalah jaring pengaman untuk tablet yang
+    deploy-nya belum lengkap, bukan sumber kebenaran kedua: deploy memang
+    menyebarkan berkas yang sama persis ke ~/.ter-family/, dan modul tablet
+    yang lebih baru di sana tidak pernah ditimpa aplikasi yang lebih tua.
+    Modul keluarga yang rusak tidak menjatuhkan kabar TermuxTube sendiri
+    selama salinan di sebelahnya sehat.
+
+    Kabar tidak pernah menjatuhkan pekerjaan, jadi pemanggil biasa menerima
+    ``None`` bila modulnya tidak ada.  Yang memang butuh AI memakai
+    ``required=True`` dan mendapat sebab yang bisa dibaca ulil.
+    """
+    global _ter_ai, _ter_ai_error
+    if _ter_ai is not None:
+        return _ter_ai
+    calon = [os.path.expanduser(os.path.join("~", ".ter-family", "ter_ai.py")),
+             os.path.join(os.path.dirname(os.path.abspath(__file__)), "ter_ai.py")]
+    sebab = []
+    for path in calon:
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("ter_ai", path)
+            modul = importlib.util.module_from_spec(spec)
+            sys.modules["ter_ai"] = modul
+            spec.loader.exec_module(modul)
+            _ter_ai = modul
+            return modul
+        except Exception as exc:            # modul rusak: coba calon berikutnya
+            sebab.append(f"{path}: {type(exc).__name__}: {exc}")
+            sys.modules.pop("ter_ai", None)
+    _ter_ai_error = (
+        "Modul bersama keluarga Ter (ter_ai.py) tidak bisa dimuat, jadi "
+        "penyedia AI dan kabar ke TerIntegrasi belum bisa jalan. Tekan "
+        "\"Sebarkan Skrip\" di TermuxTube, lalu jalankan lagi."
+        + (" Sebabnya: " + "; ".join(sebab) if sebab else
+           " Berkasnya tidak ada di ~/.ter-family/ maupun di sebelah tt_status.py."))
+    if required:
+        raise ImportError(_ter_ai_error)
     return None
 
 
@@ -153,6 +211,42 @@ def send_broadcast(app_package: str | None, action_suffix: str, payload: dict,
     return True
 
 
+def _send_family(payload: dict, title: str = "", am_path: str | None = None,
+                 reporter=None, force: bool = False):
+    """Kabar kedua ke TerIntegrasi, dari payload yang sama persis.
+
+    Satu-satunya terjemahan kata di sini: ``job_kind`` kosong berarti
+    pekerjaan utama, dan nama tahap yang dibaca manusia adalah ``label``
+    TermuxTube, bukan kode tahapnya.  Persen diteruskan apa adanya -- yang
+    tidak terukur sudah ``None`` di payload, dan modul bersama
+    mengubahnya jadi ``null``, bukan 0.  Seluruh fungsi ini dibungkus
+    supaya kabar keluarga tidak punya satu pun jalan untuk menjatuhkan
+    unduhan atau terjemahan yang dikabarkannya.
+    """
+    try:
+        ter_ai = load_ter_ai()
+        if ter_ai is None or not payload.get("job_id"):
+            return None
+        outputs = payload.get("outputs") or []
+        if reporter is None:
+            reporter = ter_ai.FamilyReporter(
+                "termuxtube", payload["job_id"],
+                job_kind=payload.get("job_kind") or "main",
+                parent_job_id=payload.get("parent_job_id", ""),
+                am_path=am_path if am_path is not None else None)
+        return reporter.emit(
+            payload["state"], payload.get("label") or payload.get("stage") or "TermuxTube",
+            payload.get("message", ""), percent=payload.get("percent"),
+            title=title or payload.get("result_title", ""),
+            result_path=(os.path.dirname(os.path.abspath(outputs[0]))
+                         if outputs else ""),
+            outputs=outputs or None,
+            job_kind=payload.get("job_kind") or "main",
+            force=force or payload["state"] != "running")
+    except Exception:
+        return None     # kabar hilang; pemindaian berkas menutup celahnya
+
+
 def send_progress(
     job_id: str,
     state: str,
@@ -170,11 +264,18 @@ def send_progress(
     result_title: str = "",
     parent_job_id: str = "",
     job_kind: str = "",
+    title: str = "",
+    _family_reporter=None,
+    _family_force: bool = False,
 ) -> dict:
     """Kirim satu payload progress; kembalikan payload-nya.
 
     Tidak pernah melempar gara-gara broadcast gagal.  Kegagalan menulis
     ``status.json`` juga ditelan: pelaporan tidak boleh menjatuhkan job.
+    Kabar keluarga ke TerIntegrasi keluar dari pintu yang sama ini, jadi
+    tidak ada tahap yang bisa terkabar ke TermuxTube tetapi lupa dikabarkan
+    ke TerIntegrasi.  ``title`` hanya untuk kabar keluarga; payload lama
+    tidak berubah bentuknya.
     """
     payload = build_payload(
         job_id, state, stage, label, current, total, percent, message, ts,
@@ -188,8 +289,9 @@ def send_progress(
             pass
 
     send_broadcast(app_package, "TT_PROGRESS", payload, am_path=am_path)
+    _send_family(payload, title=title, am_path=am_path,
+                 reporter=_family_reporter, force=_family_force)
     return payload
-
 
 class ProgressReporter:
     """Pelapor progress untuk satu job, dengan throttle opsional.
@@ -208,6 +310,8 @@ class ProgressReporter:
         min_interval: float = 0.0,
         parent_job_id: str = "",
         job_kind: str = "",
+        title: str = "",
+        am_path: str | None = None,
     ) -> None:
         self.job_id = job_id
         self.app_package = app_package
@@ -215,7 +319,18 @@ class ProgressReporter:
         self.min_interval = min_interval
         self.parent_job_id = parent_job_id
         self.job_kind = job_kind
+        self.title = title
+        self.am_path = am_path
         self._last_sent = 0.0
+        # Satu pengirim keluarga untuk umur pelapor ini, jadi kabar
+        # kemajuan salinan yang datang tiap detik ditahan modul bersama
+        # menjadi lima detik.  Kabar berakhir dan yang dipaksa tidak
+        # pernah ditahan.
+        ter_ai = load_ter_ai()
+        self.family = (ter_ai.FamilyReporter(
+            "termuxtube", job_id, job_kind=job_kind or "main",
+            parent_job_id=parent_job_id, title=title, am_path=am_path)
+            if ter_ai is not None and job_id else None)
 
     def report(
         self,
@@ -248,6 +363,8 @@ class ProgressReporter:
             app_package=self.app_package,
             status_file=self.status_file,
             parent_job_id=self.parent_job_id, job_kind=self.job_kind,
+            title=self.title, am_path=self.am_path,
+            _family_reporter=self.family, _family_force=force,
         )
 
 
@@ -672,6 +789,58 @@ def move_folder_to_sd(home: str, src: str, on_percent=None,
     return {"dest": dest, "outputs": outputs,
             "message": f"Folder hasil dipindah ke kartu SD: {dest}"}
 
+# ---------------------------------------------------------------------------
+# Sakelar AI bersama, untuk layar Pengaturan
+#
+# Penyedia dan model diselesaikan ter_ai.py dari
+# ~/.ter-family/ai-providers.json, bukan ditafsir ulang di sini dan bukan
+# disimpan kedua kali di aplikasi.  Yang keluar dari fungsi-fungsi ini aman
+# ditampilkan: ada atau tidaknya key, tidak lebih.
+
+def ai_config_payload(root: str | None = None) -> dict:
+    ter_ai = load_ter_ai(required=True)
+    resolved = ter_ai.resolve_provider(root=root)
+    return {"version": 1, "ai": resolved.as_dict(),
+            "key_present": {nama: ter_ai.key_present(nama)
+                            for nama in ter_ai.PROVIDERS},
+            "ts": int(time.time())}
+
+
+def set_gemini_model(model: str, root: str | None = None) -> dict:
+    """Tulis ``models.gemini`` ke konfigurasi bersama, kolom lain utuh.
+
+    Inilah satu-satunya perubahan sakelar yang boleh dilakukan TermuxTube,
+    dan ia menulis berkas yang sama dengan TerIntegrasi, bukan pilihan
+    lokal kedua.  Penyedia utama tidak disentuh: memilih model Gemini
+    tidak diam-diam memindahkan pekerjaan dari OpenRouter.  Berkas ini
+    tidak pernah memuat key.
+    """
+    ter_ai = load_ter_ai(required=True)
+    nama = str(model or "").strip().removeprefix("models/")
+    if (not nama or len(nama) > 200
+            or any(c.isspace() for c in nama)):
+        raise ValueError("Nama model itu tidak masuk akal, jadi konfigurasi "
+                         "bersama tidak diubah. Pilih dari daftar Cek model "
+                         "aktif, atau salin namanya persis.")
+    path = ter_ai.config_path(root)
+    raw = ter_ai.load_config(root=root)
+    models = raw.get("models") if isinstance(raw.get("models"), dict) else {}
+    models = dict(models)
+    models["gemini"] = nama
+    raw["models"] = models
+    raw.setdefault("schema_version", 1)
+    raw["updated_at"] = datetime.now(timezone.utc).isoformat()
+    raw["updated_by"] = "TermuxTube"
+    write_json_atomic(path, raw)
+    return ai_config_payload(root=root)
+
+
+def done_job_id(job_dir: str) -> str:
+    """ID film yang tercatat di done.json, untuk parent pekerjaan pilihan."""
+    done = _read_json_dict(os.path.join(job_dir, "done.json")) or {}
+    return str(done.get("job_id") or "").strip()
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Kirim progress job ke aplikasi.")
     p.add_argument("--app-package", default="")
@@ -703,8 +872,38 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--job-kind", default="")
     p.add_argument("--resend-result", metavar="JOB_DIR", default=None)
     p.add_argument("--print-result-folder", metavar="JOB_DIR", default=None)
+    p.add_argument("--title", default="",
+                   help="Judul untuk kabar keluarga; payload lama tidak berubah")
+    p.add_argument("--ai-config", action="store_true",
+                   help="Kirim penyedia+model dari modul bersama ke aplikasi")
+    p.add_argument("--ai-summary", action="store_true",
+                   help="Cetak penyedia, model, dan ada tidaknya key (tanpa key)")
+    p.add_argument("--set-gemini-model", metavar="NAMA", default=None,
+                   help="Tulis models.gemini ke konfigurasi bersama")
+    p.add_argument("--print-done-job-id", metavar="JOB_DIR", default=None)
     args = p.parse_args(argv)
 
+    if args.print_done_job_id:
+        found = done_job_id(args.print_done_job_id)
+        if found:
+            print(found); return 0
+        return 1
+    if args.ai_config or args.ai_summary or args.set_gemini_model is not None:
+        try:
+            payload = (set_gemini_model(args.set_gemini_model)
+                       if args.set_gemini_model is not None
+                       else ai_config_payload())
+        except (ImportError, ValueError, OSError) as exc:
+            print(str(exc), file=sys.stderr); return 1
+        if args.ai_summary:
+            ai = payload["ai"]
+            print("\t".join([ai["provider"], ai["provider_name"], ai["model"],
+                              "1" if payload["key_present"].get(ai["provider"]) else "0",
+                              ai["source"]]))
+            return 0
+        sent = send_broadcast(args.app_package, "TT_AI_CONFIG", payload)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0 if (sent or not args.app_package) else 1
     if args.print_result_folder:
         folder = recorded_result_folder(args.print_result_folder)
         if folder:
@@ -717,13 +916,13 @@ def main(argv: list[str] | None = None) -> int:
             send_progress(args.job_id, "failed", "result",
                           "Path hasil belum ditemukan", message=str(exc),
                           app_package=args.app_package,
-                          parent_job_id=args.parent_job_id, job_kind="result")
+                          parent_job_id=args.parent_job_id, job_kind="result", title=args.title)
             print(str(exc), file=sys.stderr); return 1
         send_progress(args.job_id, "done", "result", "Path hasil ditemukan",
                       percent=100, message=result["message"],
                       app_package=args.app_package, outputs=result["outputs"],
                       result_title=result["result_title"],
-                      parent_job_id=args.parent_job_id, job_kind="result")
+                      parent_job_id=args.parent_job_id, job_kind="result", title=args.title)
         print(result["message"]); return 0
     if args.choose_storage:
         choice = choose_storage(os.path.expanduser("~"), args.choose_storage)
@@ -735,7 +934,7 @@ def main(argv: list[str] | None = None) -> int:
         reporter = ProgressReporter(args.job_id, args.app_package, args.status_file,
                                     min_interval=1.0,
                                     parent_job_id=args.parent_job_id,
-                                    job_kind="move")
+                                    job_kind="move", title=args.result_title or args.title)
         reporter.report("move", "Memindahkan ke kartu SD",
                         message="Memeriksa kartu SD dan menyalin folder hasil.", force=True)
         try:
@@ -751,19 +950,21 @@ def main(argv: list[str] | None = None) -> int:
                                    "hasilnya tidak berubah."),
                           app_package=args.app_package,
                           status_file=args.status_file,
-                          parent_job_id=args.parent_job_id, job_kind="move")
+                          parent_job_id=args.parent_job_id, job_kind="move",
+                          title=args.result_title or args.title)
             print(str(exc), file=sys.stderr)
             return 1
         send_progress(args.job_id, "done", "move", "Sudah di kartu SD", percent=100,
                       message=result["message"], app_package=args.app_package,
                       status_file=args.status_file, outputs=result["outputs"],
                       result_title=args.result_title,
-                      parent_job_id=args.parent_job_id, job_kind="move")
+                      parent_job_id=args.parent_job_id, job_kind="move",
+                          title=args.result_title or args.title)
         print(result["message"])
         return 0
     if args.copy_file:
         reporter = ProgressReporter(args.job_id, args.app_package,
-                                    args.status_file, min_interval=1.0)
+                                    args.status_file, min_interval=1.0, title=args.title)
         name = os.path.basename(args.copy_file[1])
         def report(percent, done, size):
             reporter.report(args.stage or "save", args.label or "Menyimpan hasil",
@@ -800,6 +1001,7 @@ def main(argv: list[str] | None = None) -> int:
         app_package=args.app_package, status_file=args.status_file,
         outputs=args.output, result_title=args.result_title,
         parent_job_id=args.parent_job_id, job_kind=args.job_kind,
+        title=args.title,
     )
     return 0
 

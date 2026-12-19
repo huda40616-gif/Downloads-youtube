@@ -89,15 +89,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.StoredMetadata
-import com.example.model.AiProvider
 import com.example.model.AutomationMode
 import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.DefaultTranscriptLanguages
-import com.example.model.ModelConfig
 import com.example.model.OutputMode
 import com.example.model.VideoQualityOptions
 import com.example.model.TermuxLaunchResult
 import com.example.model.UserSettings
+import com.example.termux.AiShared
 import com.example.termux.TermuxRunner
 import com.example.ui.HomeUiState
 import com.example.ui.toRequest
@@ -120,8 +119,9 @@ fun HomeScreen(
   onPasteUrl: (String) -> Unit,
   onClearUrl: () -> Unit,
   onSelectMode: (AutomationMode) -> Unit,
-  onSelectProvider: (AiProvider) -> Unit,
-  onSelectModel: (String) -> Unit,
+  aiShared: AiShared? = null,
+  onReadAiSwitch: () -> Unit = {},
+  onOpenTerIntegrasi: () -> Unit = {},
   onSelectSubLang: (String) -> Unit,
   onSelectSubtitleStyle: (com.example.model.SubtitleStyle) -> Unit,
   onSelectOutputMode: (OutputMode) -> Unit,
@@ -150,12 +150,6 @@ fun HomeScreen(
   val focusManager = LocalFocusManager.current
   val context = LocalContext.current
 
-  val isSelectedProviderKeySet =
-    when (state.selectedProvider) {
-      AiProvider.GEMINI -> settings.geminiApiKey.isNotBlank()
-      AiProvider.OPENAI -> settings.openaiApiKey.isNotBlank()
-      AiProvider.GROQ -> settings.groqApiKey.isNotBlank()
-    }
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val columns = com.example.ui.components.terColumns(maxWidth, maxHeight)
@@ -271,7 +265,7 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "python • ffmpeg • yt-dlp • termux-api • termux-am • enam skrip • font",
+                text = "python • ffmpeg • yt-dlp • termux-api • termux-am • skrip + modul bersama • font",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -477,7 +471,7 @@ fun HomeScreen(
           )
 
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AutomationMode.entries.forEach { mode ->
+            AutomationMode.entries.filter { it != AutomationMode.TRANSCRIPT_LEGACY_5 }.forEach { mode ->
               ModeOptionRow(
                 mode = mode,
                 selected = mode == state.selectedMode,
@@ -568,157 +562,19 @@ fun HomeScreen(
         }
       }
 
-      // AI Provider & Model Selector (Modes 4, 5, 6)
+      // Penyedia AI bersama: ditampilkan, bukan dipilih di sini
       item {
         AnimatedVisibility(
           visible = state.selectedMode.usesAi,
           enter = expandVertically(spring()) + fadeIn(),
           exit = shrinkVertically(spring()) + fadeOut(),
         ) {
-          val allowedProviders =
-            when (state.selectedMode) {
-              AutomationMode.TRANSCRIPT_GEMINI -> listOf(AiProvider.GEMINI)
-              AutomationMode.TRANSCRIPT_OPENAI_GROQ -> listOf(AiProvider.OPENAI, AiProvider.GROQ)
-              else -> AiProvider.entries
-            }
-
-          StudioCard {
-            SectionHeader(
-              title = "Provider & Model AI",
-              icon = Icons.Rounded.AutoAwesome,
-              trailing = {
-                Text(
-                  text = "BATCH=${settings.batchSize}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.tertiary,
-                )
-              },
-            )
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              allowedProviders.forEach { provider ->
-                val isSelected = provider == state.selectedProvider
-                Surface(
-                  modifier =
-                    Modifier.weight(1f)
-                      .clip(RoundedCornerShape(12.dp))
-                      .clickable { onSelectProvider(provider) }
-                      .testTag("provider_chip_${provider.id}"),
-                  shape = RoundedCornerShape(12.dp),
-                  color =
-                    if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerLow,
-                  border =
-                    BorderStroke(
-                      width = if (isSelected) 1.5.dp else 1.dp,
-                      color =
-                        if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                ) {
-                  Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                  ) {
-                    Text(
-                      text = provider.displayName,
-                      style = MaterialTheme.typography.titleSmall,
-                      color =
-                        if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                      text = if (provider.isDefault) "bawaan" else "lanjutan",
-                      style = MaterialTheme.typography.labelSmall,
-                      color =
-                        if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  }
-                }
-              }
-            }
-
-            FlowRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              ModelConfig.choicesWithCustom(
-                provider = state.selectedProvider,
-                customModel =
-                  if (state.selectedProvider == AiProvider.GEMINI) settings.geminiModel else "",
-              ).forEach { model ->
-                val selected = model == state.selectedModel
-                FilterChip(
-                  selected = selected,
-                  onClick = { onSelectModel(model) },
-                  label = {
-                    Text(
-                      text = model,
-                      fontFamily = JetBrainsMonoFontFamily,
-                      style = MaterialTheme.typography.labelSmall,
-                    )
-                  },
-                  colors =
-                    FilterChipDefaults.filterChipColors(
-                      selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                      selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    ),
-                  border =
-                    FilterChipDefaults.filterChipBorder(
-                      enabled = true,
-                      selected = selected,
-                      selectedBorderColor = MaterialTheme.colorScheme.tertiary,
-                      borderColor = MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                  modifier = Modifier.testTag("model_chip_$model"),
-                )
-              }
-            }
-
-            Text(
-              text =
-                if (state.selectedProvider == AiProvider.GEMINI) {
-                  "Gemini adalah bawaan aplikasi. Model cadangan ${settings.geminiFallbackModel} dipakai skrip kalau model utama sibuk. Kalau model ini pensiun nanti, ganti saja di Pengaturan atau pakai Cek model aktif."
-                } else {
-                  "Pilihan lanjutan. Jalur yang paling terawat tetap Gemini, dan model cadangan untuk provider ini dipilih otomatis."
-                },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (!isSelectedProviderKeySet) {
-              Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth().clickable { onOpenSettings() },
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Text(
-                    text =
-                      "${state.selectedProvider.envKeyName} belum diisi di aplikasi. Ketuk untuk mengatur & sinkron ke ~/.bashrc.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.weight(1f),
-                  )
-                }
-              }
-            }
-          }
+          com.example.ui.components.AiSharedCard(
+            ai = aiShared,
+            onReadSwitch = onReadAiSwitch,
+            onOpenTerIntegrasi = onOpenTerIntegrasi,
+            trailingText = "BATCH=${settings.batchSize}",
+          )
         }
       }
 
@@ -1080,7 +936,7 @@ private fun ModeOptionRow(
       AutomationMode.AUDIO_MP3 -> Icons.Rounded.GraphicEq
       AutomationMode.VIDEO_SRT -> Icons.Rounded.Subtitles
       AutomationMode.TRANSCRIPT_GEMINI -> Icons.Rounded.AutoAwesome
-      AutomationMode.TRANSCRIPT_OPENAI_GROQ -> Icons.Rounded.Translate
+      AutomationMode.TRANSCRIPT_LEGACY_5 -> Icons.Rounded.Translate
       AutomationMode.ARAB_FILM -> Icons.Rounded.Download
     }
 

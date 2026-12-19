@@ -23,7 +23,7 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _support import FakeServer, SCRIPTS, error, gemini_body  # noqa: E402
+from _support import FakeServer, SCRIPTS, error, fake_env, gemini_body, resolved_for  # noqa: E402
 
 import make_metadata as mm  # noqa: E402
 import translate_ai as ai  # noqa: E402
@@ -53,7 +53,9 @@ def cues(count=6, text="Aku sudah menunggumu di stasiun sejak pagi tadi."):
 
 
 def client_for(server, **kwargs):
-    kwargs.setdefault("api_key", "key-tiruan")
+    kwargs.setdefault("resolved", resolved_for(kwargs.pop("provider", "gemini")))
+    kwargs.setdefault("environ", fake_env())
+    kwargs.setdefault("bashrc", "/tidak/ada/.bashrc")
     return mm.make_client(transport=server, sleep=server.sleep, **kwargs)
 
 
@@ -302,8 +304,11 @@ class ModelCallTest(unittest.TestCase):
             self.request(server)
         self.assertNotIn("checkpoint", str(caught.exception))
         self.assertIn("tidak terpengaruh", str(caught.exception))
-        self.assertEqual(len(server.calls), 3)      # satu panggilan + dua tunggu
-        self.assertEqual(len(server.sleeps), 2)
+        # Angka kontrak bersama: satu panggilan + empat tunggu, lalu
+        # berhenti dengan pilihan ulil.
+        self.assertEqual(len(server.calls), 5)
+        self.assertEqual(len(server.sleeps), 4)
+        self.assertIn("sakelar", str(caught.exception))
 
     def test_permanent_errors_stop_at_once_and_5xx_uses_the_fallback(self):
         for status in (400, 401, 403, 404):
@@ -358,8 +363,11 @@ class CliTest(unittest.TestCase):
         self.assertIn("DESKRIPSI", text)
         self.assertIn(f"Video asli: {URL}", text)
         sent = broadcasts(self.record)
-        self.assertEqual(sent[-1][0], "com.example.app.TT_METADATA")
-        self.assertEqual(sent[-1][1]["status"], "ok")
+        meta = [p for a, p in sent if a.endswith("TT_METADATA")][-1]
+        self.assertEqual(meta["status"], "ok")
+        family = [p for a, p in sent if a.endswith("FAMILY_EVENT")]
+        self.assertEqual((family[-1]["job_kind"], family[-1]["state"]),
+                         ("metadata", "done"))
 
     def test_missing_subtitle_fails_clearly_and_still_broadcasts(self):
         os.remove(self.subtitle)
@@ -368,7 +376,7 @@ class CliTest(unittest.TestCase):
             code = mm.main(self.argv("--standalone"),
                            client=client_for(FakeServer(lambda *a: GOOD)))
         self.assertEqual(code, 1)
-        sent = dict((a.rsplit(".", 1)[1], p) for a, p in broadcasts(self.record))
+        sent = dict((a.rsplit(".", 1)[1], p) for a, p in broadcasts(self.record) if "FAMILY" not in a)
         self.assertEqual(sent["TT_METADATA"]["status"], "failed")
         self.assertIn("belum ada di folder job", sent["TT_METADATA"]["error"])
         self.assertEqual((sent["TT_PROGRESS"]["state"], sent["TT_PROGRESS"]["stage"]),
@@ -389,7 +397,7 @@ class CliTest(unittest.TestCase):
             code = mm.main(self.argv("--resend", "--standalone"), client=Exploding())
         self.assertEqual(code, 0)
         self.assertTrue(os.path.isfile(self.out_txt))
-        self.assertEqual(broadcasts(self.record)[-1][1]["titles"], GOOD["judul"])
+        self.assertEqual([p for a,p in broadcasts(self.record) if a.endswith("TT_METADATA")][-1]["titles"], GOOD["judul"])
 
 
 # --------------------------------------------------------------------------- #

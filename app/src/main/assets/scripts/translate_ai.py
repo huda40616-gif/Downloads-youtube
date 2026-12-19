@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Terjemahkan subtitle film Arab ke Bahasa Indonesia, murni ``urllib``.
+"""Terjemahkan subtitle film Arab ke Bahasa Indonesia lewat modul bersama.
 
-Tidak ada SDK di sini, dan itu keputusan, bukan kelalaian.  ``google-genai``
-dan ``openai`` berat untuk Termux, dan versi tablet yang sudah terbukti jalan
-memang sudah meninggalkannya.  Gemini, OpenAI, dan Groq semuanya dipanggil
-lewat HTTP langsung, jadi satu-satunya prasyarat adalah Python itu sendiri.
+Penyedia, model, key, alamat API, dan kebijakan limit tinggal hanya di
+``ter_ai.py`` keluarga Ter, yang membaca sakelar TerIntegrasi di
+``~/.ter-family/ai-providers.json``.  Gemini bawaannya, OpenRouter pilihan
+sadar ulil lewat sakelar itu; skrip ini tidak punya pilihan lokal yang bisa
+diam-diam menimpanya, dan OpenAI/Groq sudah keluar dari jalur aktif.
 
 Empat keputusan yang membentuk file ini:
 
@@ -31,7 +32,7 @@ tes bisa memakai server tiruan.  Tes tidak pernah menyentuh jaringan.
 
 from __future__ import annotations
 
-TT_SCRIPTS_VERSION = "2.3.0"
+TT_SCRIPTS_VERSION = "2.4.0"
 
 import argparse
 import hashlib
@@ -39,34 +40,17 @@ import json
 import os
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-from dataclasses import dataclass, field
-from email.utils import parsedate_to_datetime
-from datetime import datetime, timezone
 from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from tt_status import ProgressReporter  # noqa: E402
+from tt_status import ProgressReporter, load_ter_ai  # noqa: E402
 from tt_subtitles import (  # noqa: E402
     Cue, apply_qc, check_cues, cps, line_chars_for, read_srt, visible_len,
     write_srt,
 )
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash"
-API_KEY_ENV = {
-    "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    "openai": ("OPENAI_API_KEY",),
-    "groq": ("GROQ_API_KEY",),
-}
-CHAT_URLS = {
-    "openai": "https://api.openai.com/v1",
-    "groq": "https://api.groq.com/openai/v1",
-}
-GEMINI_URL = "https://generativelanguage.googleapis.com"
+ter_ai = load_ter_ai(required=True)
 
 
 def log(message: str) -> None:
@@ -89,21 +73,6 @@ class PermanentError(TranslationError):
         self.status = status
 
 
-class RateLimitError(TranslationError):
-    def __init__(self, message: str, retry_after: float | None = None):
-        super().__init__(message)
-        self.status = 429
-        self.retry_after = retry_after
-
-
-class TransientError(TranslationError):
-    """5xx atau jaringan putus.  Layak diulang terbatas, lalu model cadangan."""
-
-    def __init__(self, message: str, status: int | None = None):
-        super().__init__(message)
-        self.status = status
-
-
 class BatchValidationError(TranslationError):
     """Keluaran model tidak bisa dipakai (JSON rusak, cue kosong)."""
 
@@ -112,99 +81,9 @@ class MismatchError(BatchValidationError):
     """Id atau jumlah cue tidak cocok.  Hanya ini yang boleh memecah batch."""
 
 
-@dataclass
-class HttpResponse:
-    status: int
-    headers: dict = field(default_factory=dict)
-    body: str = ""
-
-
-Transport = Callable[[str, str, dict, dict, float], HttpResponse]
-
-
-def urllib_transport(method: str, url: str, headers: dict, payload: dict,
-                     timeout: float) -> HttpResponse:
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json", **headers},
-        method=method,
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return HttpResponse(
-                response.status,
-                {k.lower(): v for k, v in response.headers.items()},
-                response.read().decode("utf-8", "replace"),
-            )
-    except urllib.error.HTTPError as exc:
-        return HttpResponse(
-            exc.code,
-            {k.lower(): v for k, v in (exc.headers or {}).items()},
-            exc.read().decode("utf-8", "replace") if exc.fp else "",
-        )
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise TransientError(f"Jaringan bermasalah: {exc}") from exc
-
-
-def parse_retry_after(value: str | None) -> float | None:
-    if not value:
-        return None
-    value = value.strip()
-    if value.isdigit():
-        return float(value)
-    try:
-        when = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
-        return None
-    if when is None:
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
-
-
-def _error_detail(body: str) -> str:
-    try:
-        data = json.loads(body)
-        message = (data.get("error") or {}).get("message") or data.get("message")
-        if message:
-            return str(message)[:300]
-    except (ValueError, AttributeError):
-        pass
-    return " ".join((body or "").split())[:300]
-
-
-def raise_for_status(response: HttpResponse, provider: str, model: str) -> None:
-    status = response.status
-    if 200 <= status < 300:
-        return
-    detail = _error_detail(response.body)
-    suffix = f" Server bilang: {detail}" if detail else ""
-    if status == 404:
-        raise PermanentError(
-            f"Model '{model}' tidak ditemukan di {provider} (404). Kemungkinan "
-            f"besar model itu sudah pensiun. Buka Pengaturan, tekan \"Cek model\" "
-            f"untuk melihat model yang masih aktif, lalu pilih salah satunya. "
-            f"Terjemahan yang sudah selesai tersimpan di checkpoint, jadi job ini "
-            f"bisa dilanjutkan, bukan diulang.{suffix}", status)
-    if status in (401, 403):
-        raise PermanentError(
-            f"API key {provider} ditolak ({status}). Periksa key di Pengaturan: "
-            f"mungkin salah salin, sudah dicabut, atau belum diaktifkan untuk "
-            f"layanan ini.{suffix}", status)
-    if status == 400:
-        raise PermanentError(
-            f"Permintaan ke {provider} ditolak (400) untuk model '{model}'. "
-            f"Ini bukan gangguan sementara, jadi mengulangnya tidak akan "
-            f"menolong.{suffix}", status)
-    if status == 429:
-        raise RateLimitError(
-            f"{provider} membatasi laju permintaan (429).{suffix}",
-            parse_retry_after(response.headers.get("retry-after")))
-    if status >= 500:
-        raise TransientError(f"{provider} sedang bermasalah ({status}).{suffix}", status)
-    raise PermanentError(f"{provider} menolak permintaan ({status}).{suffix}", status)
+# Bentuk transport milik modul bersama; nama ini tinggal supaya tes yang
+# menyuntikkan server tiruan tidak perlu tahu berkas mana yang memuatnya.
+HttpResponse = ter_ai.HttpResponse
 
 
 # --------------------------------------------------------------------------- #
@@ -293,21 +172,19 @@ persis id yang diberikan, dalam urutan yang sama, tanpa teks kosong.
 # --------------------------------------------------------------------------- #
 
 def parse_model_json(text: str) -> dict:
-    cleaned = (text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("\n", 1)[-1] if "\n" in cleaned else ""
-        cleaned = cleaned.rsplit("```", 1)[0].strip()
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start == -1 or end <= start:
-        raise BatchValidationError("Model tidak mengembalikan JSON.")
+    """JSON model lewat modul bersama; daftar tetap ditolak di sini.
+
+    Bentuk akhir memang urusan aplikasi: TerClipper membungkus daftar jadi
+    kandidat, TermuxTube menolak yang bukan objek karena id cue tidak boleh
+    ditebak dari daftar telanjang.
+    """
     try:
-        data = json.loads(cleaned[start:end + 1])
-    except ValueError as exc:
-        raise BatchValidationError(f"JSON dari model rusak: {exc}") from exc
+        data = ter_ai.parse_model_json(text)
+    except ter_ai.ModelOutputError as exc:
+        raise BatchValidationError(str(exc)) from exc
     if not isinstance(data, dict):
         raise BatchValidationError("JSON dari model bukan objek.")
     return data
-
 
 def validate_translations(expected_ids: list[int], data: dict) -> dict[int, str]:
     """Tolak apa pun yang id-nya tidak cocok persis.
@@ -418,14 +295,81 @@ def save_checkpoint(path: str | None, fingerprint: str, translations: dict[int, 
 # Penerjemah
 # --------------------------------------------------------------------------- #
 
+class AiCall:
+    """``ter_ai.AiClient`` dengan angka TermuxTube dan error bahasa skrip ini.
+
+    Angkanya persis kontrak keluarga: suhu 0,3, model cadangan Gemini untuk
+    gangguan server, empat kali menunggu 429 sesuai ``Retry-After``, dua
+    kali percobaan ulang server.  Limit yang tetap kena berhenti dengan
+    pilihan ulil -- tunggu, atau pindah penyedia lewat sakelar TerIntegrasi
+    -- bukan dengan key kedua atau penyedia lain diam-diam.
+
+    Pemetaan errornya yang menjaga batch tetap waras: keluaran terpotong
+    jadi ``MismatchError`` (hanya itu yang boleh memecah batch), keluaran
+    kosong atau rusak jadi ``BatchValidationError``, dan error permanen
+    tetap berhenti seketika.
+    """
+
+    def __init__(self, resolved=None, *, reporter=None,
+                 stage: str = "translate", label: str = "Menerjemahkan subtitle",
+                 transport=None, sleep: Callable[[float], None] = time.sleep,
+                 timeout: float = 180.0, max_rate_retries: int = 4,
+                 max_server_retries: int = 2, use_fallback: bool = True,
+                 environ=None, bashrc: str | None = None,
+                 root: str | None = None, config_path: str | None = None):
+        self.reporter = reporter
+        self.stage, self.label = stage, label
+        resolved = resolved or ter_ai.resolve_provider(root=root, path=config_path)
+        try:
+            self._client = ter_ai.AiClient(
+                resolved, app_name="TermuxTube", temperature=0.3,
+                use_fallback=use_fallback, max_rate_retries=max_rate_retries,
+                max_server_retries=max_server_retries, timeout=timeout,
+                transport=transport, sleep=sleep, on_wait=self._on_wait,
+                log=log, environ=environ, bashrc=bashrc)
+        except ter_ai.PermanentError as exc:
+            raise PermanentError(str(exc), exc.status) from exc
+        self.resolved = resolved
+        self.provider = resolved.provider
+        self.model = resolved.model
+
+    @property
+    def active_model(self) -> str:
+        return self._client.active_model
+
+    @property
+    def calls(self) -> int:
+        return self._client.calls
+
+    def _on_wait(self, kind, seconds, attempt, total, message) -> None:
+        # Menunggu AI tidak terukur, jadi persennya None -- bukan persen
+        # batch terakhir yang seolah-olah masih bergerak.
+        if self.reporter:
+            self.reporter.report(self.stage, "Menunggu AI", percent=None,
+                                 message=message, force=True)
+
+    def call(self, system: str, user: str) -> str:
+        try:
+            return self._client.call(system, user)
+        except ter_ai.TruncatedOutputError as exc:
+            raise MismatchError(
+                "Keluaran model terpotong batas token; batch dipecah otomatis."
+            ) from exc
+        except ter_ai.PermanentError as exc:
+            raise PermanentError(str(exc), exc.status) from exc
+        except (ter_ai.EmptyOutputError, ter_ai.ModelOutputError) as exc:
+            raise BatchValidationError(str(exc)) from exc
+        except ter_ai.AiError as exc:
+            # Termasuk limit habis: pesannya sudah menyebut pilihan ulil dan
+            # checkpoint-nya, jadi tidak ditulis ulang di sini.
+            raise TranslationError(str(exc)) from exc
+
+
 class Translator:
     def __init__(
         self,
-        provider: str = "gemini",
-        model: str = DEFAULT_MODEL,
-        fallback_model: str | None = DEFAULT_FALLBACK_MODEL,
-        api_key: str | None = None,
-        transport: Transport | None = None,
+        resolved=None,
+        transport=None,
         sleep: Callable[[float], None] = time.sleep,
         timeout: float = 180.0,
         batch_size: int = 60,
@@ -435,148 +379,40 @@ class Translator:
         condense: bool = True,
         max_rate_retries: int = 4,
         max_server_retries: int = 2,
+        use_fallback: bool = True,
         reporter: ProgressReporter | None = None,
+        environ=None,
+        bashrc: str | None = None,
+        root: str | None = None,
+        config_path: str | None = None,
     ) -> None:
-        self.provider = (provider or "gemini").lower()
-        if self.provider not in API_KEY_ENV:
-            raise PermanentError(f"Provider tidak didukung: {provider}")
-        self.model = model or DEFAULT_MODEL
-        self.fallback_model = fallback_model or None
-        if self.fallback_model == self.model:
-            self.fallback_model = None
-        self.api_key = api_key if api_key is not None else self._key_from_env()
-        if not self.api_key:
-            names = " atau ".join(API_KEY_ENV[self.provider])
-            raise PermanentError(
-                f"{names} belum disetel. Isi API key {self.provider} di "
-                f"Pengaturan aplikasi, lalu jalankan lagi.")
-        self.transport = transport or urllib_transport
-        self.sleep = sleep
-        self.timeout = timeout
+        # Tidak ada parameter penyedia atau model di sini, dan itu intinya:
+        # konfigurasi bersama yang menentukan, lewat ter_ai.resolve_provider.
+        self.reporter = reporter
+        self._ai = AiCall(
+            resolved, reporter=reporter, transport=transport, sleep=sleep,
+            timeout=timeout, max_rate_retries=max_rate_retries,
+            max_server_retries=max_server_retries, use_fallback=use_fallback,
+            environ=environ, bashrc=bashrc, root=root, config_path=config_path)
+        self.resolved = self._ai.resolved
+        self.provider = self._ai.provider
+        self.model = self._ai.model
         self.batch_size = max(1, min(200, batch_size))
         self.context_size = max(0, context_size)
         self.max_line_chars = max_line_chars
         self.max_cps = max_cps
         self.condense = condense
-        self.max_rate_retries = max_rate_retries
-        self.max_server_retries = max_server_retries
-        self.reporter = reporter
-        self.active_model = self.model
-        self.calls = 0
 
-    def _key_from_env(self) -> str:
-        for name in API_KEY_ENV[self.provider]:
-            value = os.environ.get(name, "").strip()
-            if value:
-                return value
-        return ""
+    @property
+    def active_model(self) -> str:
+        return self._ai.active_model
 
-    # -- satu panggilan HTTP ------------------------------------------------ #
-
-    def _request(self, model: str, system: str, user: str) -> str:
-        self.calls += 1
-        if self.provider == "gemini":
-            # *_BASE_URL hanya untuk tes lokal dan proksi; aplikasi tidak menyetelnya.
-            base = os.environ.get("GEMINI_BASE_URL", GEMINI_URL).rstrip("/")
-            url = (f"{base}/v1beta/models/"
-                   f"{urllib.parse.quote(model, safe='')}:generateContent")
-            # Key di header, bukan di URL: URL gampang ikut tercatat di log.
-            headers = {"x-goog-api-key": self.api_key}
-            payload = {
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
-                "generationConfig": {
-                    "temperature": 0.3,
-                    "responseMimeType": "application/json",
-                    "maxOutputTokens": 16384,
-                },
-            }
-        else:
-            base = os.environ.get(f"{self.provider.upper()}_BASE_URL",
-                                  CHAT_URLS[self.provider]).rstrip("/")
-            url = f"{base}/chat/completions"
-            headers = {"Authorization": f"Bearer {self.api_key}"}
-            payload = {
-                "model": model,
-                "temperature": 0.3,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            }
-            if self.provider == "openai":
-                payload["response_format"] = {"type": "json_object"}
-        response = self.transport("POST", url, headers, payload, self.timeout)
-        raise_for_status(response, self.provider, model)
-        return self._extract_text(response.body)
-
-    def _extract_text(self, body: str) -> str:
-        try:
-            data = json.loads(body)
-        except ValueError as exc:
-            raise TransientError("Respons server bukan JSON yang utuh.") from exc
-        if self.provider == "gemini":
-            candidates = data.get("candidates") or []
-            if not candidates:
-                reason = (data.get("promptFeedback") or {}).get("blockReason")
-                raise BatchValidationError(
-                    f"Gemini tidak memberi hasil{f' ({reason})' if reason else ''}.")
-            if str(candidates[0].get("finishReason","")).upper() in ("MAX_TOKENS","LENGTH"):
-                raise MismatchError("Keluaran model terpotong batas token; batch dipecah otomatis.")
-            parts = ((candidates[0].get("content") or {}).get("parts") or [])
-            return "".join(str(p.get("text", "")) for p in parts)
-        choices = data.get("choices") or []
-        if not choices:
-            raise BatchValidationError(f"{self.provider} tidak memberi hasil.")
-        if str(choices[0].get("finish_reason","")).lower() == "length":
-            raise MismatchError("Keluaran model terpotong batas token; batch dipecah otomatis.")
-        return str((choices[0].get("message") or {}).get("content") or "")
+    @property
+    def calls(self) -> int:
+        return self._ai.calls
 
     def call(self, system: str, user: str) -> str:
-        """Panggil model dengan kebijakan ulang menurut jenis errornya."""
-        models = [self.model] + ([self.fallback_model] if self.fallback_model else [])
-        last: Exception | None = None
-        for index, model in enumerate(models):
-            rate_retries = server_retries = 0
-            while True:
-                try:
-                    text = self._request(model, system, user)
-                    self.active_model = model
-                    return text
-                except PermanentError:
-                    raise       # 400/401/403/404: berhenti sekarang juga
-                except RateLimitError as exc:
-                    rate_retries += 1
-                    if rate_retries > self.max_rate_retries:
-                        raise TranslationError(
-                            f"{self.provider} masih membatasi laju (429) setelah "
-                            f"{self.max_rate_retries} kali menunggu. Terjemahan "
-                            f"yang sudah selesai ada di checkpoint; jalankan job "
-                            f"ini lagi nanti dan ia akan melanjutkan dari sana."
-                        ) from exc
-                    # Retry-After dihormati sebagai batas bawah.  Mengulang
-                    # lebih cepat dari yang diminta server hanya memperpanjang
-                    # hukumannya.
-                    backoff = min(240.0, 15.0 * 2 ** (rate_retries - 1))
-                    wait = max(exc.retry_after or 0.0, backoff)
-                    log(f"429 dari {self.provider}; menunggu {wait:g} detik "
-                        f"(percobaan {rate_retries}/{self.max_rate_retries}).")
-                    self.sleep(wait)
-                except TransientError as exc:
-                    last = exc
-                    server_retries += 1
-                    if server_retries > self.max_server_retries:
-                        break   # ke model cadangan, kalau ada
-                    wait = 3.0 * 2 ** (server_retries - 1)
-                    log(f"{exc} Mengulang dalam {wait:g} detik "
-                        f"({server_retries}/{self.max_server_retries}).")
-                    self.sleep(wait)
-            if index + 1 < len(models):
-                log(f"Model '{model}' tetap gagal; pindah ke model cadangan "
-                    f"'{models[index + 1]}'.")
-        raise TranslationError(
-            f"{self.provider} tidak bisa dipakai sekarang: {last} Terjemahan "
-            f"yang sudah selesai ada di checkpoint.")
+        return self._ai.call(system, user)
 
     # -- terjemahan --------------------------------------------------------- #
 
@@ -620,6 +456,7 @@ class Translator:
         return result
 
     def _report(self, current: int, total: int, percent: float, message: str) -> None:
+        self._ai.stage, self._ai.label = "translate", "Menerjemahkan subtitle"
         if self.reporter:
             self.reporter.report("translate", "Menerjemahkan subtitle",
                                  current=current, total=total, percent=percent,
@@ -699,6 +536,7 @@ class Translator:
         if not fast:
             return cues
         log(f"{len(fast)} cue terlalu cepat dibaca; meminta pemadatan sekali.")
+        self._ai.stage, self._ai.label = "condense", "Memadatkan cue yang terlalu cepat"
         if self.reporter:
             self.reporter.report("condense", "Memadatkan cue yang terlalu cepat",
                                  current=0, total=len(fast),
@@ -757,10 +595,11 @@ def main(argv: list[str] | None = None) -> int:
         description="Terjemahkan SRT film Arab ke Bahasa Indonesia.")
     p.add_argument("--input", "-i", required=True)
     p.add_argument("--output", "-o", required=True)
-    p.add_argument("--provider", default="gemini", choices=sorted(API_KEY_ENV))
-    p.add_argument("--model", default=DEFAULT_MODEL)
-    p.add_argument("--fallback-model", default=None,
-                   help="Dipakai hanya sesudah 5xx berulang")
+    # Diterima supaya pemanggilan manual lama tidak patah, lalu diabaikan
+    # dengan pesan: sakelar TerIntegrasi yang menentukan penyedia dan model.
+    p.add_argument("--provider", default=None)
+    p.add_argument("--model", default=None)
+    p.add_argument("--fallback-model", default=None)
     p.add_argument("--batch-size", type=int, default=60)
     p.add_argument("--context-size", type=int, default=5)
     p.add_argument("--checkpoint", default=None)
@@ -783,9 +622,11 @@ def main(argv: list[str] | None = None) -> int:
     checkpoint = args.checkpoint or (
         os.path.join(args.job_dir, "translation_checkpoint.json")
         if args.job_dir else None)
-    fallback = args.fallback_model
-    if fallback is None and args.provider == "gemini" and args.model == DEFAULT_MODEL:
-        fallback = DEFAULT_FALLBACK_MODEL
+    if args.provider or args.model or args.fallback_model:
+        log("--provider/--model/--fallback-model diabaikan: penyedia dan "
+            "model sekarang datang dari sakelar AI TerIntegrasi "
+            "(~/.ter-family/ai-providers.json), dan pilihan lokal tidak "
+            "boleh diam-diam menimpanya.")
 
     lock_handle = None
     try:
@@ -804,11 +645,10 @@ def main(argv: list[str] | None = None) -> int:
         if not cues:
             raise TranslationError(f"{args.input} tidak berisi cue yang bisa dibaca.")
         translator = Translator(
-            provider=args.provider, model=args.model, fallback_model=fallback,
             batch_size=args.batch_size, context_size=args.context_size,
             max_line_chars=args.max_line_chars or line_chars_for(args.width, args.height),
             max_cps=args.max_cps, condense=not args.no_condense, reporter=reporter)
-        log(f"{len(cues)} cue | {args.provider}/{args.model} | "
+        log(f"{len(cues)} cue | {translator.provider}/{translator.model} | "
             f"batch {translator.batch_size} | {translator.max_line_chars} karakter/baris")
         result = translator.translate(cues, checkpoint)
     except (TranslationError, OSError) as exc:

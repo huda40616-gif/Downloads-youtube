@@ -52,19 +52,23 @@ enum class AutomationMode(
   ),
   TRANSCRIPT_GEMINI(
     code = 4,
-    title = "Subtitle Indonesia Saja (Gemini)",
+    title = "Subtitle Indonesia Saja",
     shortTitle = "Subtitle Indo",
-    description = "Ambil transkrip Arab lalu terjemahkan jadi subtitle Indonesia via Gemini, tanpa mengunduh video.",
+    description = "Ambil transkrip Arab lalu terjemahkan jadi subtitle Indonesia lewat penyedia sakelar TerIntegrasi, tanpa mengunduh video.",
     usesAi = true,
     usesSubtitleStyle = false,
     usesTranscriptLang = true,
     usesVideoQuality = false,
   ),
-  TRANSCRIPT_OPENAI_GROQ(
+  // Mode 5 dulu OpenAI/Groq. Keduanya sudah keluar dari jalur aktif
+  // keluarga Ter, jadi mode ini tinggal nama lama supaya riwayat lama tetap
+  // bisa dijalankan ulang; layar tidak menawarkannya lagi dan penyedianya
+  // tetap sakelar TerIntegrasi.
+  TRANSCRIPT_LEGACY_5(
     code = 5,
-    title = "Subtitle Indonesia Saja (OpenAI / Groq)",
-    shortTitle = "Subtitle OpenAI/Groq",
-    description = "Pilihan lanjutan: transkrip Arab diterjemahkan via OpenAI atau Groq. Bawaan aplikasi tetap Gemini.",
+    title = "Subtitle Indonesia Saja (nama lama mode 5)",
+    shortTitle = "Subtitle Indo",
+    description = "Nama lama untuk mode 4. Penyedia AI-nya sakelar TerIntegrasi.",
     usesAi = true,
     usesSubtitleStyle = false,
     usesTranscriptLang = true,
@@ -93,112 +97,29 @@ enum class AutomationMode(
 }
 
 /**
- * Provider AI. Nama model TIDAK disimpan di sini; satu-satunya sumber nama model
- * adalah [ModelConfig], supaya pensiunnya satu model cukup diperbaiki di satu
- * tempat (atau bahkan cukup dari kolom model di Pengaturan).
- */
-enum class AiProvider(
-  val id: String,
-  val displayName: String,
-  val envKeyName: String,
-  val isDefault: Boolean,
-) {
-  GEMINI(id = "gemini", displayName = "Gemini", envKeyName = "GEMINI_API_KEY", isDefault = true),
-  OPENAI(id = "openai", displayName = "OpenAI", envKeyName = "OPENAI_API_KEY", isDefault = false),
-  GROQ(id = "groq", displayName = "Groq", envKeyName = "GROQ_API_KEY", isDefault = false),
-}
-
-/**
- * Satu-satunya sumber nama model di aplikasi.
+ * Nama model bawaan sengaja TIDAK ada di Kotlin sejak v2.4.0.
  *
- * Pengguna tetap bisa menimpa model Gemini dari kolom bebas di Pengaturan
- * (lihat [UserSettings.geminiModel]), karena model bisa pensiun kapan saja dan
- * itu tidak boleh menunggu rilis aplikasi baru.
+ * Satu-satunya tempatnya ter_ai.py, modul bersama keluarga Ter, dan
+ * penyedia aktif datang dari sakelar TerIntegrasi. Yang tinggal di sini
+ * cuma pemeriksaan bentuk nama yang diketik ulil di Cek model, sebelum
+ * nama itu ditulis ke konfigurasi bersama.
  */
-object ModelConfig {
-  const val GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
-  const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash"
-
-  private data class ProviderModels(
-    val defaultModel: String,
-    val fallbackModel: String,
-    val choices: List<String>,
-  )
-
-  private val byProvider =
-    mapOf(
-      AiProvider.GEMINI to
-        ProviderModels(
-          defaultModel = GEMINI_DEFAULT_MODEL,
-          fallbackModel = GEMINI_FALLBACK_MODEL,
-          choices = listOf(GEMINI_DEFAULT_MODEL, GEMINI_FALLBACK_MODEL),
-        ),
-      AiProvider.OPENAI to
-        ProviderModels(
-          defaultModel = "gpt-4o-mini",
-          fallbackModel = "gpt-4.1-mini",
-          choices = listOf("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"),
-        ),
-      AiProvider.GROQ to
-        ProviderModels(
-          defaultModel = "llama-3.3-70b-versatile",
-          fallbackModel = "llama-3.1-8b-instant",
-          choices = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
-        ),
-    )
-
-  fun defaultModel(provider: AiProvider): String = byProvider.getValue(provider).defaultModel
-
-  fun fallbackModel(provider: AiProvider): String = byProvider.getValue(provider).fallbackModel
-
-  fun choices(provider: AiProvider): List<String> = byProvider.getValue(provider).choices
-
-  /**
-   * Model Gemini generasi sebelum 3 sudah pensiun dan API membalas 404 untuk
-   * semuanya. Deteksinya memakai pola nomor versi, bukan daftar nama, supaya
-   * varian apa pun dari generasi lama ikut tertangkap.
-   */
+object ModelNames {
   private val GEMINI_VERSION_REGEX = Regex("""^gemini-(\d+)(?:\.\d+)?(?:-.*)?$""")
 
+  /** Model Gemini generasi sebelum 3 sudah pensiun dan API membalas 404. */
   fun isRetiredModel(model: String): Boolean {
     val cleaned = model.trim().lowercase().removePrefix("models/")
     if (cleaned.isEmpty()) return false
     val major = GEMINI_VERSION_REGEX.matchEntire(cleaned)?.groupValues?.get(1)?.toIntOrNull()
     if (major != null) return major < 3
-    // Nama Gemini lama tanpa nomor versi yang jelas, misalnya "gemini-pro".
     return cleaned.startsWith("gemini-") && cleaned.none { it.isDigit() }
   }
 
-  /**
-   * Kembalikan model yang aman dipakai: kosong atau sudah pensiun diganti
-   * bawaan provider. Dipakai saat membaca riwayat, saat menjalankan ulang job
-   * lama, dan saat membaca pengaturan tersimpan.
-   */
-  fun migrate(provider: AiProvider, model: String?): String {
-    val cleaned = model?.trim().orEmpty().removePrefix("models/")
-    return if (cleaned.isEmpty() || isRetiredModel(cleaned)) defaultModel(provider) else cleaned
-  }
-
-  /** Pilihan model yang ditampilkan, termasuk model kustom pengguna bila ada. */
-  fun choicesWithCustom(provider: AiProvider, customModel: String): List<String> {
-    val base = choices(provider)
-    val custom = customModel.trim()
-    return if (custom.isEmpty() || base.contains(custom) || isRetiredModel(custom)) {
-      base
-    } else {
-      listOf(custom) + base
-    }
-  }
-
-  /**
-   * Model cadangan yang benar-benar dikirim ke skrip. Kalau cadangan sama
-   * dengan model utama, cadangannya tidak berguna, jadi pakai sisi lain dari
-   * pasangan bawaan/cadangan.
-   */
-  fun effectiveFallback(provider: AiProvider, model: String, configuredFallback: String): String {
-    val fallback = migrate(provider, configuredFallback.ifBlank { fallbackModel(provider) })
-    if (fallback != model) return fallback
-    return if (model == defaultModel(provider)) fallbackModel(provider) else defaultModel(provider)
+  /** Nama model yang masuk akal, atau kosong. Spasi berarti bukan model. */
+  fun clean(model: String): String {
+    val name = model.trim().removePrefix("models/")
+    return if (name.isEmpty() || name.length > 200 || name.any { it.isWhitespace() }) "" else name
   }
 }
 
@@ -324,13 +245,12 @@ data class JobRecord(
 
 data class UserSettings(
   val geminiApiKey: String = "",
-  val openaiApiKey: String = "",
-  val groqApiKey: String = "",
+  val openrouterApiKey: String = "",
   val batchSize: Int = 60,
   val subtitleFont: String = DEFAULT_SUBTITLE_FONT,
   val runInBackground: Boolean = false,
-  val geminiModel: String = ModelConfig.GEMINI_DEFAULT_MODEL,
-  val geminiFallbackModel: String = ModelConfig.GEMINI_FALLBACK_MODEL,
+  // Penyedia dan model sengaja tidak ada di sini: konfigurasi bersama
+  // yang ditulis sakelar TerIntegrasi adalah sumber kebenarannya.
   /**
    * Siapkan judul, deskripsi, dan hashtag sesudah subtitle Indonesia selesai.
    * Bawaannya menyala, karena teks itu bagian dari hasil yang memang diminta;
@@ -344,9 +264,7 @@ data class AutomationRequest(
   val jobId: String,
   val url: String,
   val mode: AutomationMode,
-  val provider: AiProvider,
-  val model: String,
-  val fallbackModel: String,
+  // Tanpa penyedia atau model: skrip membaca sakelar bersama di Termux.
   val subLang: String,
   val subtitleStyle: SubtitleStyle,
   val outputMode: OutputMode,

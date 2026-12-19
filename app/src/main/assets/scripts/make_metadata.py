@@ -9,13 +9,10 @@ sebelum ada yang disimpan atau dikirim ke aplikasi.
 
 Empat keputusan yang membentuk file ini:
 
-* **Panggilan AI-nya memakai kelas ``Translator`` dari ``translate_ai``.**
-  Bukan karena metadata itu terjemahan, tapi karena kebijakan errornya sudah
-  benar dan sudah diuji: key di header, 400/401/403/404 berhenti seketika,
-  429 menunggu sesuai ``Retry-After``, 5xx boleh pindah ke model cadangan.
-  Menyalin kebijakan itu ke sini berarti dua tempat yang bisa berbeda diam-diam.
-  Yang berbeda hanya batas percobaannya, karena ini satu panggilan, bukan
-  dua puluh lima batch.
+* **Panggilan AI-nya memakai ``AiCall`` dari ``translate_ai``, yaitu
+  ``AiClient`` modul bersama ``ter_ai.py``.**  Penyedia dan model datang dari
+  sakelar TerIntegrasi dengan angka kontrak yang sama seperti terjemahan,
+  jadi memindahkan sakelar benar-benar memindahkan keduanya.
 * **Yang dikirim cuplikan, bukan seluruh film.**  Awal, tengah, dan akhir
   subtitle, dengan batas keras ``MAX_EXCERPT_CHARS`` karakter teks dialog.
   Film dua jam tidak perlu (dan tidak boleh) menghabiskan kuota hanya untuk
@@ -46,7 +43,7 @@ Berkas ``metadata.json`` yang disimpan berisi persis payload itu, jadi
 
 from __future__ import annotations
 
-TT_SCRIPTS_VERSION = "2.3.0"
+TT_SCRIPTS_VERSION = "2.4.0"
 
 import argparse
 import json
@@ -61,8 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import tt_status  # noqa: E402
 from translate_ai import (  # noqa: E402
-    API_KEY_ENV, DEFAULT_FALLBACK_MODEL, DEFAULT_MODEL, BatchValidationError,
-    TranslationError, Translator, parse_model_json,
+    AiCall, BatchValidationError, TranslationError, parse_model_json,
 )
 from tt_subtitles import read_srt  # noqa: E402
 
@@ -647,18 +643,16 @@ def save_metadata(payload: dict, out_json: str, out_txt: str,
 # Satu panggilan AI, dengan satu kesempatan memperbaiki bentuknya
 # --------------------------------------------------------------------------- #
 
-def make_client(provider: str = "gemini", model: str = DEFAULT_MODEL,
-                fallback_model: str | None = None, **kwargs) -> Translator:
-    """Klien AI dengan batas percobaan untuk satu panggilan, bukan 25 batch."""
-    if fallback_model is None and provider == "gemini" and model == DEFAULT_MODEL:
-        fallback_model = DEFAULT_FALLBACK_MODEL
-    kwargs.setdefault("max_rate_retries", 2)
-    kwargs.setdefault("max_server_retries", 2)
-    kwargs.setdefault("timeout", 120.0)
-    kwargs.setdefault("condense", False)
-    return Translator(provider=provider, model=model,
-                      fallback_model=fallback_model, **kwargs)
+def make_client(reporter=None, **kwargs) -> AiCall:
+    """Klien AI bersama; angkanya angka kontrak, sama seperti terjemahan.
 
+    Tidak ada parameter penyedia atau model: sakelar TerIntegrasi yang
+    menentukan.  Timeout-nya saja yang lebih pendek, karena ini satu
+    panggilan, bukan dua puluh lima batch.
+    """
+    kwargs.setdefault("timeout", 120.0)
+    return AiCall(reporter=reporter, stage="metadata",
+                  label="Membuat judul dan deskripsi", **kwargs)
 
 def request_metadata(client, excerpt: dict, facts: dict, output_kind: str,
                      source_url: str) -> dict:
@@ -675,8 +669,10 @@ def request_metadata(client, excerpt: dict, facts: dict, output_kind: str,
             # Kebijakan errornya milik Translator, tapi sebagian pesannya
             # berbicara tentang checkpoint terjemahan.  Di sini yang relevan
             # hanya sebabnya, plus kepastian bahwa hasilnya tidak terpengaruh.
-            reason = re.sub(r"\s*Terjemahan yang sudah selesai[^.]*\.", "",
-                            str(exc)).strip()
+            reason = re.sub(r"\s*\(yang sudah selesai ada di checkpoint\)",
+                            "", str(exc))
+            reason = re.sub(r"\s*Pekerjaan yang sudah selesai ada di checkpoint\.",
+                            "", reason).strip()
             raise MetadataError(
                 f"{reason} Subtitle dan video hasilnya tidak terpengaruh; "
                 f"metadata bisa dicoba lagi nanti tanpa mengunduh ulang.") from exc
@@ -711,7 +707,7 @@ def generate(args, client=None) -> dict:
         f"({', '.join(excerpt)}) | {facts['orientation'] or 'orientasi tidak diketahui'}"
         f" {facts['width']}x{facts['height']}, {facts['duration_sec']} detik "
         f"(dari {facts['source'] or 'tidak ada data'}) | hasil {output_kind}")
-    client = client or make_client(args.provider, args.model, args.fallback_model)
+    client = client or make_client(reporter=getattr(args, "reporter", None))
     metadata = request_metadata(client, excerpt, facts, output_kind, args.source_url)
     payload = build_payload(
         job_id=args.job_id, video_id=args.video_id, status="ok",
@@ -788,9 +784,15 @@ def main(argv: list[str] | None = None, client=None) -> int:
     p.add_argument("--out-json", default="")
     p.add_argument("--out-txt", default="")
     p.add_argument("--job-json", default="")
-    p.add_argument("--provider", default="gemini", choices=sorted(API_KEY_ENV))
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    # Diterima supaya pemanggilan manual lama tidak patah, lalu diabaikan
+    # dengan pesan: sakelar TerIntegrasi yang menentukan.
+    p.add_argument("--provider", default=None)
+    p.add_argument("--model", default=None)
     p.add_argument("--fallback-model", default=None)
+    p.add_argument("--parent-job-id", default="",
+                   help="Film yang dilayani pekerjaan metadata ini")
+    p.add_argument("--metadata-job-id", default="",
+                   help="ID pekerjaan metadatanya sendiri; kosong berarti --job-id")
     p.add_argument("--resend", action="store_true",
                    help="Kirim ulang metadata.json yang sudah ada, tanpa API")
     p.add_argument("--standalone", action="store_true",
@@ -802,11 +804,39 @@ def main(argv: list[str] | None = None, client=None) -> int:
         print(TT_SCRIPTS_VERSION)
         return 0
 
+    if args.provider or args.model or args.fallback_model:
+        log("--provider/--model/--fallback-model diabaikan: penyedia dan "
+            "model sekarang datang dari sakelar AI TerIntegrasi "
+            "(~/.ter-family/ai-providers.json).")
+    # Metadata adalah pekerjaan pilihan dengan ID-nya sendiri.  Di dalam job
+    # film, --job-id tetap filmnya (payload TT_METADATA lama tidak berubah)
+    # dan opener mengirim ID metadatanya terpisah; berdiri sendiri, --job-id
+    # memang sudah ID metadata dari aplikasi.  Kegagalannya karena itu tidak
+    # bisa menjatuhkan filmnya di log TerIntegrasi maupun di riwayat.
+    metadata_job = args.metadata_job_id or args.job_id
+    parent = args.parent_job_id or (args.job_id if args.metadata_job_id else "")
+    label = "Mengirim ulang metadata" if args.resend else "Membuat judul dan deskripsi"
+    args.reporter = tt_status.ProgressReporter(
+        metadata_job, args.app_package or None, None,
+        parent_job_id=parent, job_kind="metadata", title=args.original_title)
+    # Status berkas hanya untuk pekerjaan mandiri: status.json film yang
+    # sedang jalan tidak boleh tertimpa kabar metadata di tengah job.
+    status_file = args.status_file if args.standalone else None
+    tt_status.send_progress(
+        metadata_job, "running", "metadata", label, percent=None,
+        message=("Dari metadata.json yang sudah ada, tanpa memanggil API."
+                 if args.resend else
+                 "Tiga judul Indonesia, deskripsi siap salin, dan hashtag."),
+        app_package=args.app_package, status_file=status_file,
+        parent_job_id=parent, job_kind="metadata", title=args.original_title)
     try:
         payload = resend(args) if args.resend else generate(args, client=client)
     except (MetadataError, TranslationError, OSError) as exc:
         # Sebabnya dikirim ke aplikasi dalam kedua keadaan.  Yang berbeda
         # hanya nasib jobnya, dan itu keputusan opener, bukan skrip ini.
+        # Kabar keluarga gagalnya juga keluar di sini, saat itu juga: metadata
+        # yang gagal tidak meninggalkan berkas, jadi pemindaian TerIntegrasi
+        # tidak akan pernah menemukan sebabnya nanti.
         message = str(exc)
         print(f"[make_metadata] GAGAL: {message}", file=sys.stderr)
         facts = {}
@@ -822,19 +852,27 @@ def main(argv: list[str] | None = None, client=None) -> int:
             identity=result_identity(args.result_output, args.out_json,
                                      args.done_json)),
             args.app_package)
-        if args.standalone:
-            tt_status.send_progress(
-                args.job_id, "failed", "metadata", "Metadata gagal dibuat",
-                message=message, app_package=args.app_package,
-                status_file=args.status_file)
+        tt_status.send_progress(
+            metadata_job, "failed", "metadata", label,
+            message=message, app_package=args.app_package,
+            status_file=status_file, parent_job_id=parent,
+            job_kind="metadata", title=args.original_title)
         return 1
 
     if not send_metadata(payload, args.app_package):
         log("Broadcast metadata tidak terkirim (perintah `am` mungkin belum "
             "terpasang); berkas metadatanya tetap tersimpan dan bisa dikirim "
             "ulang nanti.")
+    outputs = [x for x in (payload.get("metadata_json_path"),
+                           payload.get("metadata_txt_path"))
+               if x and os.path.isfile(x)]
+    tt_status.send_progress(
+        metadata_job, "done", "metadata", label, percent=100,
+        message="Tiga judul, deskripsi, dan hashtag siap disalin.",
+        app_package=args.app_package, status_file=status_file,
+        outputs=outputs, result_title=args.original_title,
+        parent_job_id=parent, job_kind="metadata", title=args.original_title)
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

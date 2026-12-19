@@ -164,7 +164,7 @@ fun OutputScreen(
             color = MaterialTheme.colorScheme.onBackground,
           )
           Text(
-            text = "Folder Download, job di Termux, enam skrip beserta font, dan riwayat job",
+            text = "Folder Download, job di Termux, skrip beserta modul bersama dan font, dan riwayat job",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -468,7 +468,7 @@ private fun ScriptInspectorItem(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            text = "TT_SCRIPTS_VERSION ${script.version ?: "tidak ada penanda"}",
+            text = "${if (script.fileName == "ter_ai.py") "TER_AI_VERSION" else "TT_SCRIPTS_VERSION"} ${script.version ?: "tidak ada penanda"}",
             fontFamily = JetBrainsMonoFontFamily,
             style = MaterialTheme.typography.labelSmall,
             color =
@@ -580,7 +580,7 @@ private fun JobHistoryCard(
     Text(
       text =
         buildString {
-          append("${record.providerId} • ${record.model} • ${record.subLang}")
+          append(listOf(record.providerId, record.model, record.subLang).filter { it.isNotBlank() }.joinToString(" • "))
           if (record.modeCode == 6) append(" • ${record.outputModeId} • ${record.maxHeight}p")
         },
       fontFamily = JetBrainsMonoFontFamily,

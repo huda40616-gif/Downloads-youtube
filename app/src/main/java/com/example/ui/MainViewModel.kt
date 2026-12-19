@@ -7,18 +7,18 @@ import com.example.data.GeminiModelCheckState
 import com.example.data.GeminiModelsApi
 import com.example.data.SettingsRepository
 import com.example.data.StoredMetadata
-import com.example.model.AiProvider
 import com.example.model.AutomationMode
 import com.example.model.AutomationRequest
 import com.example.model.DEFAULT_TRANSCRIPT_LANG
 import com.example.model.JobRecord
 import com.example.model.JobStatus
-import com.example.model.ModelConfig
+import com.example.model.ModelNames
 import com.example.model.OutputMode
 import com.example.model.SubtitleStyle
 import com.example.model.TermuxLaunchResult
 import com.example.model.TermuxStatus
 import com.example.model.UserSettings
+import com.example.termux.AiShared
 import com.example.termux.JobEvents
 import com.example.termux.JobProgressEvent
 import com.example.termux.ProgressApplier
@@ -83,8 +83,6 @@ data class HomeUiState(
   val urlError: String? = null,
   val receivedFromShare: Boolean = false,
   val selectedMode: AutomationMode = AutomationMode.ARAB_FILM,
-  val selectedProvider: AiProvider = AiProvider.GEMINI,
-  val selectedModel: String = ModelConfig.GEMINI_DEFAULT_MODEL,
   val subLang: String = DEFAULT_TRANSCRIPT_LANG,
   val selectedSubtitleStyle: SubtitleStyle = SubtitleStyle.CINEMATIC,
   val selectedOutputMode: OutputMode = OutputMode.SOFTSUB,
@@ -96,25 +94,17 @@ data class HomeUiState(
 )
 
 /** Susun permintaan job dari pilihan di layar dan pengaturan tersimpan. */
-fun HomeUiState.toRequest(jobId: String, settings: UserSettings): AutomationRequest {
-  val model = ModelConfig.migrate(selectedProvider, selectedModel)
-  val configuredFallback =
-    if (selectedProvider == AiProvider.GEMINI) settings.geminiFallbackModel
-    else ModelConfig.fallbackModel(selectedProvider)
-  return AutomationRequest(
+fun HomeUiState.toRequest(jobId: String, settings: UserSettings): AutomationRequest =
+  AutomationRequest(
     jobId = jobId,
     url = url,
     mode = selectedMode,
-    provider = selectedProvider,
-    model = model,
-    fallbackModel = ModelConfig.effectiveFallback(selectedProvider, model, configuredFallback),
     subLang = subLang.ifBlank { DEFAULT_TRANSCRIPT_LANG },
     subtitleStyle = selectedSubtitleStyle,
     outputMode = selectedOutputMode,
     maxHeight = selectedMaxHeight,
     wantMetadata = settings.wantMetadata && selectedMode.producesIndonesianSubtitles,
   )
-}
 
 /** Nama tahap metadata di kabar progress skrip. */
 internal const val METADATA_STAGE = "metadata"
@@ -134,6 +124,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       scope = viewModelScope,
       started = SharingStarted.WhileSubscribed(5_000),
       initialValue = emptyList(),
+    )
+
+  val aiShared: StateFlow<AiShared?> =
+    repository.aiSharedFlow.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(5_000),
+      initialValue = null,
     )
 
   val metadata: StateFlow<StoredMetadata> =
@@ -163,19 +160,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val stored = repository.lastProgressFlow.first() ?: return@launch
       if (_homeState.value.activeJob == null) onProgressEvent(stored.first, stored.second, restored = true)
-    }
-
-    // Model Gemini pilihan pengguna tinggal di pengaturan, jadi pilihan di
-    // Beranda harus mulai dari sana, bukan dari bawaan kode.
-    viewModelScope.launch {
-      val stored = repository.settingsFlow.first()
-      _homeState.update { current ->
-        if (current.selectedProvider == AiProvider.GEMINI) {
-          current.copy(selectedModel = stored.geminiModel)
-        } else {
-          current
-        }
-      }
     }
   }
 
@@ -213,35 +197,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun selectMode(mode: AutomationMode) {
-    _homeState.update { current ->
-      val nextProvider =
-        when (mode) {
-          AutomationMode.TRANSCRIPT_GEMINI -> AiProvider.GEMINI
-          AutomationMode.TRANSCRIPT_OPENAI_GROQ ->
-            if (current.selectedProvider == AiProvider.GEMINI) AiProvider.OPENAI
-            else current.selectedProvider
-          else -> current.selectedProvider
-        }
-      current.copy(
-        selectedMode = mode,
-        selectedProvider = nextProvider,
-        selectedModel =
-          if (nextProvider != current.selectedProvider) defaultModelFor(nextProvider)
-          else current.selectedModel,
-      )
+    // Mode tidak lagi menentukan penyedia: sakelar TerIntegrasi yang
+    // menentukan untuk semua mode AI.
+    _homeState.update { it.copy(selectedMode = mode) }
+  }
+
+  fun readAiSwitch() {
+    refreshTermuxStatus()
+    val result = TermuxRunner.readAiSwitch(getApplication())
+    _homeState.update { it.copy(lastResult = result) }
+    emitResultSnackbar(result)
+  }
+
+  fun openTerIntegrasi() {
+    if (!TermuxRunner.openTerIntegrasi(getApplication())) {
+      _snackbarMessage.tryEmit(
+        "TerIntegrasi belum terlihat terpasang. Sakelar penyedia AI ada di aplikasi itu.")
     }
   }
 
-  fun selectProvider(provider: AiProvider) {
-    _homeState.update { it.copy(selectedProvider = provider, selectedModel = defaultModelFor(provider)) }
-  }
-
-  private fun defaultModelFor(provider: AiProvider): String =
-    if (provider == AiProvider.GEMINI) settings.value.geminiModel
-    else ModelConfig.defaultModel(provider)
-
-  fun selectModel(model: String) {
-    _homeState.update { it.copy(selectedModel = ModelConfig.migrate(it.selectedProvider, model)) }
+  /** Model Gemini pilihan ulil ditulis ke konfigurasi bersama di Termux. */
+  fun saveGeminiModel(model: String) {
+    val name = ModelNames.clean(model)
+    if (name.isBlank()) {
+      _snackbarMessage.tryEmit("Nama model itu tidak masuk akal, jadi sakelar bersama tidak diubah.")
+      return
+    }
+    if (ModelNames.isRetiredModel(name)) {
+      _snackbarMessage.tryEmit(
+        "Model itu generasi lama dan sudah pensiun, jadi API akan membalas 404. " +
+          "Sakelar bersama tidak diubah; pilih dari daftar Cek model aktif.")
+      return
+    }
+    refreshTermuxStatus()
+    val result = TermuxRunner.setGeminiModel(getApplication(), name)
+    _homeState.update { it.copy(lastResult = result) }
+    emitResultSnackbar(result)
   }
 
   fun selectSubLang(lang: String) {
@@ -347,25 +338,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
 
-    val state = _homeState.value
     val currentSettings = settings.value
     val jobId = UUID.randomUUID().toString()
-    val model = ModelConfig.migrate(state.selectedProvider, state.selectedModel)
-    val configuredFallback =
-      if (state.selectedProvider == AiProvider.GEMINI) currentSettings.geminiFallbackModel
-      else ModelConfig.fallbackModel(state.selectedProvider)
+    // Film yang dilayani, bila riwayat mengenal tautannya. Bila tidak,
+    // skrip menurunkannya dari done.json job itu sendiri.
+    val parentJobId = jobHistory.value.firstOrNull { it.url == url }?.id.orEmpty()
     val result =
       if (resendOnly) {
-        TermuxRunner.runResendMetadata(getApplication(), url, jobId, currentSettings.runInBackground)
+        TermuxRunner.runResendMetadata(getApplication(), url, jobId, currentSettings.runInBackground, parentJobId)
       } else {
         TermuxRunner.runMetadataOnly(
           context = getApplication(),
           url = url,
           jobId = jobId,
-          provider = state.selectedProvider,
-          model = model,
-          fallbackModel = ModelConfig.effectiveFallback(state.selectedProvider, model, configuredFallback),
           runInBackground = currentSettings.runInBackground,
+          parentJobId = parentJobId,
         )
       }
     val dispatched = result is TermuxLaunchResult.Success
@@ -381,6 +368,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
               modeCode = null,
               startedAtMillis = System.currentTimeMillis(),
               isMetadataJob = true,
+              sourceJobId = parentJobId.ifBlank { jobId },
+              isOptionalJob = true,
             )
           } else {
             it.activeJob
@@ -473,8 +462,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           title = title,
           url = cleanedUrl,
           modeCode = request.mode.code,
-          providerId = request.provider.id,
-          model = request.model,
+          // Bacaan sakelar terakhir, atau kosong bila belum terbaca.
+          // Skripnya sendiri selalu membaca yang paling baru.
+          providerId = if (request.mode.usesAi) aiShared.value?.provider.orEmpty() else "",
+          model = if (request.mode.usesAi) aiShared.value?.model.orEmpty() else "",
           subLang = request.subLang,
           subtitleStyleId = request.subtitleStyle.id,
           commandPreview = preview,
@@ -515,6 +506,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 title = when {
                   event.jobKind == "move" -> "Pindahkan ke kartu SD"
                   event.jobKind == "result" -> "Mencari path hasil"
+                  event.jobKind == "metadata" -> "Judul, deskripsi & hashtag"
                   event.stage == METADATA_STAGE -> "Judul, deskripsi & hashtag"
                   else -> "Job dari Termux"
                 },
@@ -524,7 +516,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                   "Kabar ini diterima dan disimpan saat aplikasi tidak berjalan, " +
                     "lalu ditampilkan lagi di sini. Aplikasi tidak tahu kapan jobnya mulai."
                 else "Job ini ditemukan lagi dari kabar Termux, jadi aplikasi tidak tahu kapan job ini mulai.",
-                isMetadataJob = event.stage == METADATA_STAGE && !event.isOptional,
+                isMetadataJob = event.jobKind == "metadata" || event.stage == METADATA_STAGE,
                 sourceJobId = event.resultJobId,
                 isOptionalJob = event.isOptional,
               ).withEvent(event, now)
@@ -626,7 +618,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun rerunJob(record: JobRecord) {
     val mode = AutomationMode.entries.find { it.code == record.modeCode } ?: AutomationMode.ARAB_FILM
-    val provider = AiProvider.entries.find { it.id == record.providerId } ?: AiProvider.GEMINI
     val style = SubtitleStyle.entries.find { it.id == record.subtitleStyleId } ?: SubtitleStyle.CINEMATIC
     val outputMode = OutputMode.entries.find { it.id == record.outputModeId } ?: OutputMode.SOFTSUB
     _homeState.update {
@@ -634,10 +625,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         url = record.url,
         urlError = null,
         selectedMode = mode,
-        selectedProvider = provider,
-        // Sekali lagi di sini, bukan hanya saat riwayat dibaca: job lama tidak
-        // boleh menghidupkan model pensiun lewat jalur mana pun.
-        selectedModel = ModelConfig.migrate(provider, record.model),
+        // Penyedia dan model lama tidak dihidupkan lagi: sakelar bersama.
         subLang = record.subLang.ifBlank { DEFAULT_TRANSCRIPT_LANG },
         selectedSubtitleStyle = style,
         selectedOutputMode = outputMode,
@@ -684,7 +672,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarMessage.tryEmit(error)
         return@launch
       }
-      syncModelFromSettings(updated)
       if (showToast) {
         _snackbarMessage.tryEmit("Pengaturan disimpan. API key terenkripsi di dalam aplikasi.")
       }
@@ -698,21 +685,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarMessage.tryEmit(error)
         return@launch
       }
-      syncModelFromSettings(updated)
       refreshTermuxStatus()
       val result = TermuxRunner.syncApiKeysToBashrc(getApplication(), updated)
       _homeState.update { it.copy(lastResult = result) }
       emitResultSnackbar(result)
-    }
-  }
-
-  private fun syncModelFromSettings(updated: UserSettings) {
-    _homeState.update { current ->
-      if (current.selectedProvider == AiProvider.GEMINI) {
-        current.copy(selectedModel = ModelConfig.migrate(AiProvider.GEMINI, updated.geminiModel))
-      } else {
-        current
-      }
     }
   }
 

@@ -22,13 +22,16 @@ set -uo pipefail
 # untuk televisi atau berbagi, dengan batas tinggi dan preset cepat.
 # ==============================================================================
 
-TT_SCRIPTS_VERSION="2.3.0"
+TT_SCRIPTS_VERSION="2.4.0"
 
 URL=""
 MODE=""
-PROVIDER="gemini"
-MODEL="gemini-3.5-flash-lite"
-FALLBACK_MODEL=""
+LEGACY_AI_ARGS=0
+AI_PROVIDER_NAME=""
+AI_MODEL=""
+STATUS_JOB_KIND=""
+METADATA_JOB_ID=""
+AI_KEY_PRESENT=""
 SUB_LANGS="ar,ar-orig"
 SUB_STYLE="cinematic"
 BATCH_SIZE=60
@@ -122,6 +125,9 @@ send_status() {
   [ -n "${5:-}" ] && args+=(--current "$5")
   [ -n "${6:-}" ] && args+=(--total "$6")
   [ -n "${7:-}" ] && args+=(--percent "$7")
+  [ -n "$STATUS_JOB_KIND" ] && args+=(--job-kind "$STATUS_JOB_KIND")
+  [ -n "$STATUS_JOB_KIND" ] && [ -n "$PARENT_JOB_ID" ] && args+=(--parent-job-id "$PARENT_JOB_ID")
+  [ -n "$SAFE_TITLE" ] && args+=(--title "$SAFE_TITLE")
   python3 "$SCRIPT_DIR/tt_status.py" "${args[@]}" >/dev/null 2>&1 || true
 }
 
@@ -170,8 +176,9 @@ usage() {
 Pakai: termux-url-opener [URL] [pilihan]
 
   --url URL                 --mode 1..6
-  --provider gemini|openai|groq
-  --model NAMA              --fallback-model NAMA
+  --provider/--model/--fallback-model
+                            diterima demi pemanggilan lama, lalu diabaikan
+                            dengan pesan; sakelar TerIntegrasi yang menentukan
   --lang ar,ar-orig         --style cinematic|outline|box
   --batch-size N            --font NAMA
   --output softsub|hardsub  --max-height 720|1080
@@ -192,7 +199,7 @@ Pakai: termux-url-opener [URL] [pilihan]
   --parent-job-id ID        job film yang dilayani pekerjaan pilihan ini
 
 Mode: 1 video, 2 audio MP3, 3 video + transkrip, 4 transkrip + terjemahan,
-5 transkrip + terjemahan OpenAI/Groq, 6 film + subtitle Indonesia.
+5 nama lama untuk 4 (penyedianya sakelar TerIntegrasi), 6 film + subtitle Indonesia.
 EOF
 }
 
@@ -208,9 +215,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --url) URL="${2:-}"; shift 2 ;;
     --mode) MODE="${2:-}"; shift 2 ;;
-    --provider) PROVIDER="${2:-gemini}"; shift 2 ;;
-    --model) MODEL="${2:-$MODEL}"; shift 2 ;;
-    --fallback-model) FALLBACK_MODEL="${2:-}"; shift 2 ;;
+    --provider|--model|--fallback-model) LEGACY_AI_ARGS=1; shift 2 ;;
     --lang) SUB_LANGS="${2:-ar,ar-orig}"; shift 2 ;;
     --style) SUB_STYLE="${2:-cinematic}"; shift 2 ;;
     --batch-size) BATCH_SIZE="${2:-60}"; shift 2 ;;
@@ -238,7 +243,15 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case "$PROVIDER" in gemini|openai|groq) ;; *) die "Provider tidak dikenal: $PROVIDER" ;; esac
+if [ "$LEGACY_AI_ARGS" -eq 1 ]; then
+  log "--provider/--model/--fallback-model diabaikan: penyedia dan model datang dari sakelar AI TerIntegrasi (~/.ter-family/ai-providers.json), dan pilihan lokal tidak boleh diam-diam menimpanya."
+fi
+# Kabar keluarga butuh ID pekerjaan bahkan untuk kegagalan paling awal yang
+# tidak meninggalkan berkas apa pun.  Aplikasi selalu mengirimnya; terminal
+# manual mendapat satu di sini.
+[ -n "$JOB_ID" ] || JOB_ID="manual-$(date +%s)-$$"
+if [ "$METADATA_ONLY" -eq 1 ] || [ "$RESEND_METADATA" -eq 1 ]; then STATUS_JOB_KIND="metadata"
+elif [ "$RESEND_RESULT" -eq 1 ]; then STATUS_JOB_KIND="result"; fi
 case "$SUB_STYLE" in cinematic|outline|box) ;; *) die "Gaya subtitle tidak dikenal: $SUB_STYLE" ;; esac
 case "$OUTPUT_KIND" in softsub|hardsub) ;; *) die "Hasil tidak dikenal: $OUTPUT_KIND (softsub atau hardsub)" ;; esac
 case "$MAX_HEIGHT" in 720|1080) ;; *) die "Batas tinggi harus 720 atau 1080, bukan $MAX_HEIGHT" ;; esac
@@ -279,8 +292,8 @@ if [ -z "$MODE" ] && [ "$METADATA_ONLY" -eq 0 ] && [ "$RESEND_METADATA" -eq 0 ] 
 1) Video saja
 2) Audio MP3
 3) Video + transkrip asli (.srt)
-4) Transkrip + terjemahan Indonesia (Gemini)
-5) Transkrip + terjemahan Indonesia (OpenAI / Groq)
+4) Transkrip + terjemahan Indonesia (sakelar TerIntegrasi)
+5) Nama lama untuk 4; penyedianya tetap sakelar TerIntegrasi
 6) Film + subtitle Indonesia (softsub MKV, atau hardsub)
 --------------------------------------------------------
 EOF
@@ -288,21 +301,10 @@ EOF
 fi
 case "$MODE" in ""|1|2|3|4|5|6) ;; *) die "Mode tidak dikenal: $MODE (gunakan 1-6)" ;; esac
 
-if [ "$MODE" = "5" ] && [ "$PROVIDER" = "gemini" ]; then
-  if [ "$INTERACTIVE" -eq 1 ]; then
-    printf 'Pilih provider mode 5:\n  1) OpenAI (gpt-4o-mini)\n  2) Groq (llama-3.3-70b-versatile)\n' >&2
-    read -r -p "Pilihan [1/2, bawaan 1]: " choice
-    if [ "${choice:-1}" = "2" ]; then PROVIDER="groq"; MODEL="llama-3.3-70b-versatile"
-    else PROVIDER="openai"; MODEL="gpt-4o-mini"; fi
-  else
-    PROVIDER="openai"; MODEL="gpt-4o-mini"
-  fi
-  FALLBACK_MODEL=""
-fi
-# Jaring pengaman untuk pemanggilan manual; aplikasi selalu mengirim modelnya.
-if [ -z "$FALLBACK_MODEL" ] && [ "$PROVIDER" = "gemini" ] && [ "$MODEL" = "gemini-3.5-flash-lite" ]; then
-  FALLBACK_MODEL="gemini-3.5-flash"
-fi
+# Mode 5 dulu berarti OpenAI/Groq.  Keduanya sudah keluar dari jalur aktif
+# keluarga Ter, jadi mode itu kini nama lama untuk pekerjaan yang sama dengan
+# mode 4; riwayat lama tetap bisa dijalankan ulang, penyedianya sakelar.
+[ "$MODE" = "5" ] && log "Mode 5 adalah nama lama: penyedia AI-nya sekarang sakelar TerIntegrasi, bukan OpenAI/Groq."
 
 # ------------------------------------------------------------------------------
 # Prasyarat, folder, identitas video
@@ -323,6 +325,9 @@ check_prerequisites() {
   done
   if [ "${#missing[@]}" -gt 0 ]; then
     die "Belum terpasang di Termux: ${missing[*]}. Jalankan Setup Dependensi di aplikasi, atau manual: pkg install -y python ffmpeg && pip install -U yt-dlp"
+  fi
+  if [ ! -f "$HOME/.ter-family/ter_ai.py" ] && [ ! -f "$SCRIPT_DIR/ter_ai.py" ]; then
+    die "Modul bersama ter_ai.py belum ada di ~/.ter-family/ maupun $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi supaya semuanya terkirim utuh."
   fi
   for script in tt_status.py tt_subtitles.py translate_ai.py srt_to_ass.py; do
     [ -f "$SCRIPT_DIR/$script" ] || die "Skrip $script tidak ada di $SCRIPT_DIR. Tekan \"Sebarkan Skrip\" di aplikasi supaya semuanya terkirim utuh."
@@ -403,6 +408,13 @@ identify_video() {
     rm -f "$pending"
   fi
   adopt_legacy
+  if [ -n "$STATUS_JOB_KIND" ] && [ -z "$PARENT_JOB_ID" ]; then
+    # Film yang dilayani pekerjaan pilihan ini, dari done.json jobnya
+    # sendiri; ID video jadi jaring pengaman untuk job manual lama.
+    PARENT_JOB_ID="$(python3 "$SCRIPT_DIR/tt_status.py" --print-done-job-id "$JOB_DIR" 2>/dev/null || true)"
+    [ -n "$PARENT_JOB_ID" ] || PARENT_JOB_ID="$VIDEO_ID"
+    [ "$PARENT_JOB_ID" = "$JOB_ID" ] && PARENT_JOB_ID="$VIDEO_ID"
+  fi
   log "Job $VIDEO_ID di $JOB_DIR (mode $MODE, skrip $TT_SCRIPTS_VERSION)"
 }
 
@@ -716,15 +728,21 @@ fetch_subtitle() {
 # Terjemahan dan unduhan
 # ------------------------------------------------------------------------------
 
+read_ai_summary() {
+  local line
+  # Errornya lewat variabel, bukan stdout: pemanggil yang memakai $(...)
+  # akan menjalankan fungsi ini di subshell dan kehilangan variabelnya.
+  AI_SUMMARY_ERROR=""
+  line="$(python3 "$SCRIPT_DIR/tt_status.py" --ai-summary 2>&1)" || { AI_SUMMARY_ERROR="$line"; return 1; }
+  local provider key_present source
+  IFS="$(printf '\t')" read -r provider AI_PROVIDER_NAME AI_MODEL key_present source <<< "$line"
+  AI_KEY_PRESENT="$key_present"
+}
+
 require_api_key() {
   valid_srt "$JOB_DIR/translated.id.srt" && return 0
-  local value=""
-  case "$PROVIDER" in
-    gemini) value="${GEMINI_API_KEY:-${GOOGLE_API_KEY:-}}" ;;
-    openai) value="${OPENAI_API_KEY:-}" ;;
-    groq)   value="${GROQ_API_KEY:-}" ;;
-  esac
-  [ -n "$value" ] || die "API key $PROVIDER belum disetel, jadi tidak ada yang diunduh dulu. Isi key-nya di Pengaturan aplikasi, lalu jalankan lagi."
+  if ! read_ai_summary; then die "${AI_SUMMARY_ERROR:-Sakelar AI bersama tidak bisa dibaca.}"; fi
+  [ "${AI_KEY_PRESENT:-0}" = "1" ] || die "API key $AI_PROVIDER_NAME belum ada di Termux, jadi tidak ada yang diunduh dulu. Isi key-nya di Pengaturan TermuxTube lalu sinkronkan, atau pindah penyedia lewat sakelar AI di TerIntegrasi kalau key lain yang kamu punya."
 }
 
 translate_subtitle() {
@@ -732,14 +750,14 @@ translate_subtitle() {
     log "Terjemahan sudah lengkap di folder job; API tidak dipanggil lagi."
     return 0
   fi
-  stage translate "Menerjemahkan subtitle" "$PROVIDER/$MODEL, batch $BATCH_SIZE"
+  [ -n "$AI_MODEL" ] || read_ai_summary || true
+  stage translate "Menerjemahkan subtitle" "${AI_PROVIDER_NAME:-AI bersama}/${AI_MODEL:-model sakelar}, batch $BATCH_SIZE"
   local extra=(); mapfile -t extra < <(dims_args)
   local args=(--input "$JOB_DIR/cleaned.srt" --output "$JOB_DIR/translated.id.srt"
-              --provider "$PROVIDER" --model "$MODEL" --batch-size "$BATCH_SIZE"
+              --batch-size "$BATCH_SIZE"
               --checkpoint "$JOB_DIR/translation_checkpoint.json"
               --app-package "$APP_PACKAGE" --job-id "${JOB_ID:-$VIDEO_ID}"
               --status-file "$STATUS_FILE")
-  [ -n "$FALLBACK_MODEL" ] && args+=(--fallback-model "$FALLBACK_MODEL")
   [ "$NO_CONDENSE" -eq 1 ] && args+=(--no-condense)
   if ! python3 "$SCRIPT_DIR/translate_ai.py" "${args[@]}" "${extra[@]}" >&2; then
     exit 1   # translate_ai sudah mengirim sebab persisnya; trap meneruskannya
@@ -822,7 +840,7 @@ copy_one() {  # $1 sumber $2 nama
   python3 "$SCRIPT_DIR/tt_status.py" --copy-file "$1" "$OUT_DIR/$2" \
       --fstype "$STORAGE_FSTYPE" --app-package "$APP_PACKAGE" \
       --job-id "${JOB_ID:-$VIDEO_ID}" --status-file "$STATUS_FILE" \
-      --stage save --label "$label" 2>&1
+      --stage save --label "$label" --title "$SAFE_TITLE" 2>&1
 }
 
 copy_output() {  # $1 sumber, $2 nama di folder hasil
@@ -902,12 +920,13 @@ run_metadata() {
               --out-json "$OUT_DIR/$BASE_NAME.metadata.json"
               --out-txt "$OUT_DIR/$BASE_NAME.metadata.txt"
               --job-json "$JOB_DIR/metadata.json"
-              --provider "$PROVIDER" --model "$MODEL"
               --status-file "$STATUS_FILE")
+  [ -n "$METADATA_JOB_ID" ] && args+=(--metadata-job-id "$METADATA_JOB_ID")
+  if [ -n "$METADATA_JOB_ID" ]; then args+=(--parent-job-id "$JOB_ID")
+  elif [ -n "$PARENT_JOB_ID" ]; then args+=(--parent-job-id "$PARENT_JOB_ID"); fi
   local produced
   for produced in "${OUTPUTS[@]}"; do args+=(--result-output "$produced"); done
   [ -n "$SOURCE_VIDEO" ] && args+=(--video-file "$SOURCE_VIDEO")
-  [ -n "$FALLBACK_MODEL" ] && args+=(--fallback-model "$FALLBACK_MODEL")
   python3 "$SCRIPT_DIR/make_metadata.py" "${args[@]}" "$@" >&2
 }
 
@@ -921,6 +940,9 @@ maybe_make_metadata() {  # $1 softsub-mkv|hardsub-mp4|subtitle
     return 0
   fi
   stage metadata "Membuat judul dan deskripsi" "Tiga judul Indonesia, deskripsi siap salin, dan hashtag"
+  # ID metadatanya sendiri, filmnya jadi induknya: gagalnya tercatat di
+  # TerIntegrasi saat itu juga tanpa menjatuhkan film yang sudah selesai.
+  METADATA_JOB_ID="$JOB_ID-metadata-$$-$(date +%s)"
   if run_metadata "$1"; then
     [ -f "$OUT_DIR/$BASE_NAME.metadata.json" ] && OUTPUTS+=("$OUT_DIR/$BASE_NAME.metadata.json")
     [ -f "$OUT_DIR/$BASE_NAME.metadata.txt" ] && OUTPUTS+=("$OUT_DIR/$BASE_NAME.metadata.txt")
@@ -928,6 +950,7 @@ maybe_make_metadata() {  # $1 softsub-mkv|hardsub-mp4|subtitle
   else
     log "Metadata gagal dibuat, tapi hasil utamanya sudah selesai dan tidak terpengaruh. Sebabnya dikirim ke aplikasi; metadata bisa dibuat ulang nanti dari subtitle yang sudah ada, tanpa mengunduh filmnya lagi."
   fi
+  METADATA_JOB_ID=""
   return 0
 }
 
@@ -952,8 +975,9 @@ run_standalone_metadata() {
     stage metadata "$label" "Dari subtitle Indonesia yang sudah ada, tanpa unduhan"
   fi
   if run_metadata "" "${extra[@]}"; then
-    send_status done metadata "Metadata selesai" \
-      "Tiga judul, deskripsi, dan hashtag untuk $SAFE_TITLE siap disalin." "" "" 100
+    # Kabar selesainya sudah dikirim make_metadata.py sekali, lengkap
+    # dengan berkas hasilnya; mengirimnya lagi dari sini akan menggandakan
+    # catatan TerIntegrasi.
     FINISHED=1
     notify_done "TermuxTube: metadata selesai" "$SAFE_TITLE"
     log "Metadata selesai untuk $SAFE_TITLE."

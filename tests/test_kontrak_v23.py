@@ -62,19 +62,42 @@ class DuplicatedValuesTest(unittest.TestCase):
         self.assertEqual(sorted(descriptors), scripts)
         for name in scripts:
             text = read("app/src/main/assets/scripts", name)
+            if name == "ter_ai.py":
+                # Modul keluarga punya versi sendiri, bukan versi TermuxTube.
+                self.assertRegex(text, r'TER_AI_VERSION = "\d+\.\d+\.\d+"')
+                self.assertNotIn("TT_SCRIPTS_VERSION", text)
+                continue
             found = re.search(r'TT_SCRIPTS_VERSION\s*=\s*"([^"]+)"', text)
             self.assertIsNotNone(found, name)
             self.assertEqual(found.group(1), version, name)
 
-    def test_default_models_match(self):
-        models = kotlin("AutomationModels.kt")
-        default = re.search(r'GEMINI_DEFAULT_MODEL = "([^"]+)"', models).group(1)
-        fallback = re.search(r'GEMINI_FALLBACK_MODEL = "([^"]+)"', models).group(1)
-        self.assertEqual(translate_ai.DEFAULT_MODEL, default)
-        self.assertEqual(translate_ai.DEFAULT_FALLBACK_MODEL, fallback)
-        opener = read("app/src/main/assets/scripts/termux-url-opener")
-        self.assertIn(f'MODEL="{default}"', opener)
-        self.assertIn(f'FALLBACK_MODEL="{fallback}"', opener)
+    def test_default_models_live_only_in_the_shared_module(self):
+        shared = read("app/src/main/assets/scripts/ter_ai.py")
+        block = re.search(r"DEFAULT_MODELS = .*?DEFAULT_FALLBACK_MODELS = \{[^}]+\}",
+                          shared, re.S).group(0)
+        defaults = set(re.findall(r'"(?:gemini|openrouter)": "([^"]+)"', block))
+        self.assertTrue(defaults)
+        others = []
+        for root, _d, files in os.walk(os.path.join(REPO, "app/src/main")):
+            for name in files:
+                if name == "ter_ai.py" or "__pycache__" in root:
+                    continue
+                path = os.path.join(root, name)
+                try:
+                    others.append((path, open(path, encoding="utf-8").read()))
+                except (UnicodeDecodeError, OSError):
+                    pass
+        for path, text in others:
+            for model in defaults:
+                self.assertNotIn(model, text, f"{model} bocor ke {path}")
+            for banned in ("AiProvider", "ModelConfig", "DEFAULT_MODEL",
+                           "api.openai.com", "api.groq.com",
+                           "OPENAI_API_KEY", "GROQ_API_KEY"):
+                self.assertNotIn(banned, text, f"{banned} masih di {path}")
+        # Argumen penyedia/model tidak lagi dikirim aplikasi.
+        runner = kotlin("TermuxRunner.kt")
+        for arg in ('"--provider"', '"--model"', '"--fallback-model"'):
+            self.assertNotIn(arg, runner)
 
     def test_presets_and_choices_match_the_scripts(self):
         models = kotlin("AutomationModels.kt")
@@ -90,16 +113,16 @@ class DuplicatedValuesTest(unittest.TestCase):
             self.assertTrue(colours, name)
             for c in colours:
                 self.assertIn(c, (preset["outline_colour"], preset["back_colour"]), name)
-        # Kualitas, bentuk hasil, penyedia, mode.
+        # Kualitas, bentuk hasil, mode.
         heights = re.search(r"VideoQualityOptions = listOf\(([^)]+)\)", models).group(1)
         for h in re.findall(r"\d+", heights):
             self.assertRegex(opener, rf'case "\$MAX_HEIGHT" in [^;]*\b{h}\b')
         for value in ("softsub", "hardsub"):
             self.assertIn(f'id = "{value}"', models)
             self.assertIn(value, re.search(r'case "\$OUTPUT_KIND" in ([^;]+)', opener).group(1))
-        providers = re.findall(r'\(id = "(\w+)", displayName', models)
-        self.assertEqual(sorted(providers),
-                         sorted(re.search(r'case "\$PROVIDER" in ([\w|]+)\)', opener).group(1).split("|")))
+        # Penyedia tidak lagi dipilih di aplikasi maupun opener.
+        self.assertNotIn('case "$PROVIDER"', opener)
+        self.assertNotIn("PROVIDER=", opener)
         codes = re.findall(r"code = (\d),", models)
         self.assertEqual(codes, [str(i) for i in range(1, len(codes) + 1)])
         self.assertIn("|".join(codes), opener)

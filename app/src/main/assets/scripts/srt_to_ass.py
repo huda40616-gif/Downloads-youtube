@@ -24,7 +24,7 @@ Font bawaannya Montserrat, yang memang disebarkan aplikasi ke ``~/fonts/``.
 
 from __future__ import annotations
 
-TT_SCRIPTS_VERSION = "2.3.0"
+TT_SCRIPTS_VERSION = "2.4.0"
 
 import argparse
 import json

@@ -19,6 +19,7 @@
         <!-- TerClipper: tanpa ini Android 11+ menyembunyikan paketnya dan
              tombol "Buka di TerClipper" akan selalu bilang belum terpasang. -->
         <package android:name="com.ulil.terclipper" />
+        <package android:name="id.ulil.terintegrasi" />
         <intent>
             <action android:name="com.ulil.terclipper.OPEN_RESULT" />
         </intent>
@@ -77,6 +78,7 @@
             <intent-filter>
                 <action android:name="com.aistudio.termuxtube.kvrxnp.TT_PROGRESS" />
                 <action android:name="com.aistudio.termuxtube.kvrxnp.TT_METADATA" />
+                <action android:name="com.aistudio.termuxtube.kvrxnp.TT_AI_CONFIG" />
             </intent-filter>
         </receiver>
     </application>
